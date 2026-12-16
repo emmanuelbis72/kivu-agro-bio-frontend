@@ -4376,9 +4376,11 @@ export default function DashboardPage() {
               emptyText="Aucun mouvement recent"
               columns={[
                 {
-                  key: "created_at",
-                  label: "Date",
-                  render: (row) => formatDateTime(row.created_at)
+                  key: "movement_date",
+                  label: "Date du mouvement",
+                  render: (row) => row.movement_date
+                    ? row.movement_date.split("-").reverse().join("/")
+                    : formatDateTime(row.created_at)
                 },
                 { key: "product_name", label: "Produit" },
                 { key: "warehouse_name", label: "Depot" },

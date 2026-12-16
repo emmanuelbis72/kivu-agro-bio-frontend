@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../api/axios";
 import SectionTitle from "../components/ui/SectionTitle";
+import DateRangeFields from "../components/ui/DateRangeFields";
+import { triggerBlobDownload } from "../utils/fileDownload";
 import TableCard from "../components/ui/TableCard";
 import {
   HorizontalBarChart,
@@ -125,6 +127,31 @@ function getAccountingBadge(row) {
   );
 }
 
+function expenseCsvCell(value) {
+  const text = String(value ?? "");
+  const safeText = /^[\s]*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
+  return '"' + safeText.replaceAll('"', '""') + '"';
+}
+
+function downloadExpenseReport(rows, period) {
+  const lines = [
+    ["Date", "Fournisseur", "Catégorie", "Désignation", "Pièce", "Paiement", "Montant USD"]
+      .map(expenseCsvCell).join(";"),
+    ...rows.map((row) => [
+      String(row.expense_date || "").slice(0, 10),
+      row.supplier_business_name || row.supplier || "",
+      formatCategoryLabel(row.category),
+      row.description,
+      row.reference,
+      formatPaymentMethodLabel(row.payment_method)
+    ].map(expenseCsvCell).concat(Number(row.amount || 0).toFixed(2).replace(".", ",")).join(";"))
+  ];
+  triggerBlobDownload(
+    new Blob(["\uFEFF", lines.join("\r\n")], { type: "text/csv;charset=utf-8" }),
+    `depenses-${period.start_date || "debut"}-${period.end_date || "fin"}.csv`
+  );
+}
+
 export default function ExpensesPage() {
   const [expenses, setExpenses] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -132,6 +159,9 @@ export default function ExpensesPage() {
   const [loading, setLoading] = useState(true);
   const [submitLoading, setSubmitLoading] = useState(false);
   const [search, setSearch] = useState("");
+  const [expensePeriod, setExpensePeriod] = useState({ start_date: "", end_date: "" });
+  const [expenseSupplier, setExpenseSupplier] = useState("");
+  const [expenseCategory, setExpenseCategory] = useState("");
   const [analysisYear, setAnalysisYear] = useState(
     String(new Date().getFullYear())
   );
@@ -352,27 +382,20 @@ export default function ExpensesPage() {
 
   const filteredExpenses = useMemo(() => {
     const keyword = search.trim().toLowerCase();
+    return expenses.filter((expense) => {
+      const date = String(expense.expense_date || "").slice(0, 10);
+      if (expensePeriod.start_date && date < expensePeriod.start_date) return false;
+      if (expensePeriod.end_date && date > expensePeriod.end_date) return false;
+      if (expenseCategory && expense.category !== expenseCategory) return false;
+      if (expenseSupplier === "none" && expense.supplier_id) return false;
+      if (expenseSupplier && expenseSupplier !== "none" && String(expense.supplier_id) !== expenseSupplier) return false;
 
-    if (!keyword) {
-      return expenses;
-    }
-
-    return expenses.filter((expense) =>
-      [
-        expense.expense_date,
-        expense.category,
-        expense.description,
-        expense.payment_method,
-        expense.supplier_business_name,
-        expense.supplier,
-        expense.reference,
-        expense.notes,
-        expense.accounting_status
-      ]
-        .filter(Boolean)
-        .some((value) => String(value).toLowerCase().includes(keyword))
-    );
-  }, [expenses, search]);
+      return !keyword || [
+        date, expense.category, expense.description, expense.payment_method,
+        expense.supplier_business_name, expense.supplier, expense.reference, expense.notes
+      ].some((value) => String(value || "").toLowerCase().includes(keyword));
+    });
+  }, [expenses, search, expensePeriod, expenseCategory, expenseSupplier]);
 
   const totals = useMemo(() => {
     const totalExpenses = expenses.reduce(
@@ -859,6 +882,37 @@ export default function ExpensesPage() {
             className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500 md:w-80"
           />
         </div>
+
+        <div className="mt-4 flex flex-wrap items-end gap-3">
+          <DateRangeFields value={expensePeriod} onChange={setExpensePeriod} />
+          <label className="text-sm font-medium text-slate-700">
+            Fournisseur
+            <select value={expenseSupplier} onChange={(event) => setExpenseSupplier(event.target.value)}
+              className="mt-1 block rounded-xl border border-slate-300 bg-white px-3 py-2">
+              <option value="">Tous les fournisseurs</option>
+              <option value="none">Sans fournisseur lié</option>
+              {suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.business_name}</option>)}
+            </select>
+          </label>
+          <label className="text-sm font-medium text-slate-700">
+            Type de dépense
+            <select value={expenseCategory} onChange={(event) => setExpenseCategory(event.target.value)}
+              className="mt-1 block rounded-xl border border-slate-300 bg-white px-3 py-2">
+              <option value="">Toutes les catégories</option>
+              {[...new Set(expenses.map((row) => row.category).filter(Boolean))].sort().map((category) => (
+                <option key={category} value={category}>{formatCategoryLabel(category)}</option>
+              ))}
+            </select>
+          </label>
+          <button type="button" disabled={loading || !filteredExpenses.length}
+            onClick={() => downloadExpenseReport(filteredExpenses, expensePeriod)}
+            className="rounded-xl border border-brand-300 px-4 py-2 text-sm font-semibold text-brand-700 disabled:opacity-60">
+            Exporter en CSV
+          </button>
+        </div>
+        <p className="mt-4 text-sm font-semibold text-slate-900">
+          Total des dépenses affichées · {formatMoney(totals.totalFiltered)}
+        </p>
 
         <div className="mt-6">
           {loading ? (

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import api from "../api/axios";
 import SectionTitle from "../components/ui/SectionTitle";
+import DateRangeFields from "../components/ui/DateRangeFields";
 import TableCard from "../components/ui/TableCard";
 import { saveBlobResponse } from "../utils/fileDownload";
 
@@ -17,8 +18,15 @@ const entryLineInitial = {
   unit_cost: ""
 };
 
+function todayInLubumbashi() {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lubumbashi" }).format(new Date());
+}
+
+const emptyPeriod = { start_date: "", end_date: "" };
+
 const entryInitial = {
   warehouse_id: "",
+  movement_date: "",
   reference_type: "manual",
   notes: "",
   items: [entryLineInitial]
@@ -28,6 +36,7 @@ const entryInputClass = "mt-2 w-full rounded-xl border border-slate-300 bg-white
 
 const exitInitial = {
   warehouse_id: "",
+  movement_date: "",
   product_id: "",
   quantity: "",
   stock_form: "",
@@ -272,6 +281,8 @@ export default function StockPage() {
   const [selectedWarehouse, setSelectedWarehouse] = useState("");
   const [search, setSearch] = useState("");
   const [movementSearch, setMovementSearch] = useState("");
+  const [movementPeriodDraft, setMovementPeriodDraft] = useState(emptyPeriod);
+  const [movementPeriod, setMovementPeriod] = useState(emptyPeriod);
   const [transferSearch, setTransferSearch] = useState("");
   const [activeTab, setActiveTab] = useState("entry");
   const [bulkReportFilters, setBulkReportFilters] = useState(bulkReportInitial);
@@ -280,9 +291,9 @@ export default function StockPage() {
     rows: []
   });
 
-  const [entryForm, setEntryForm] = useState(entryInitial);
+  const [entryForm, setEntryForm] = useState(() => ({ ...entryInitial, movement_date: todayInLubumbashi() }));
   const nextEntryLineId = useRef(1);
-  const [exitForm, setExitForm] = useState(exitInitial);
+  const [exitForm, setExitForm] = useState(() => ({ ...exitInitial, movement_date: todayInLubumbashi() }));
   const [adjustmentForm, setAdjustmentForm] = useState(adjustmentInitial);
   const [transferForm, setTransferForm] = useState(transferInitial);
   const [transferSourceStock, setTransferSourceStock] = useState(null);
@@ -408,9 +419,9 @@ export default function StockPage() {
     }
   }
 
-  async function fetchMovements() {
+  async function fetchMovements(period = movementPeriod) {
     try {
-      const response = await api.get("/stock/movements");
+      const response = await api.get("/stock/movements", { params: period });
       setMovements(response.data.data || []);
     } catch (err) {
       setError(
@@ -708,8 +719,8 @@ export default function StockPage() {
   }
 
   function resetForms() {
-    setEntryForm(entryInitial);
-    setExitForm(exitInitial);
+    setEntryForm({ ...entryInitial, movement_date: todayInLubumbashi() });
+    setExitForm({ ...exitInitial, movement_date: todayInLubumbashi() });
     setAdjustmentForm(adjustmentInitial);
     setTransferForm({
       ...transferInitial,
@@ -728,9 +739,10 @@ export default function StockPage() {
       setError("");
       setSuccessMessage("");
 
-      const { warehouse_id, reference_type, notes, items } = entryForm;
+      const { warehouse_id, movement_date, reference_type, notes, items } = entryForm;
       const response = await api.post("/stock/entries", {
         warehouse_id: Number(warehouse_id),
+        movement_date,
         reference_type,
         notes: notes.trim(),
         items: items.map((line) => {
@@ -754,7 +766,7 @@ export default function StockPage() {
         ? "1 ligne ajoutée au stock."
         : `${savedItems.length} lignes ajoutées au stock.`;
       setSuccessMessage(savedMessage);
-      setEntryForm({ ...entryInitial, warehouse_id, reference_type });
+      setEntryForm({ ...entryInitial, warehouse_id, movement_date, reference_type });
       await Promise.all([
         fetchStockByWarehouse(selectedWarehouse),
         fetchMovements(),
@@ -781,6 +793,7 @@ export default function StockPage() {
 
       const payload = {
         warehouse_id: Number(exitForm.warehouse_id),
+        movement_date: exitForm.movement_date,
         product_id: Number(exitForm.product_id),
         quantity: Number(exitForm.quantity),
         stock_form: exitForm.stock_form || undefined,
@@ -1187,7 +1200,7 @@ export default function StockPage() {
       return (
         <form onSubmit={handleEntrySubmit} className="space-y-5">
           <fieldset disabled={submitLoading} className="space-y-5">
-            <div className="grid gap-4 rounded-2xl bg-slate-50 p-4 md:grid-cols-3">
+            <div className="grid gap-4 rounded-2xl bg-slate-50 p-4 md:grid-cols-2 xl:grid-cols-4">
               <label className="text-sm font-medium text-slate-700">
                 Dépôt de réception *
                 <select className={entryInputClass} name="warehouse_id" value={entryForm.warehouse_id} onChange={handleEntryChange} required>
@@ -1198,6 +1211,11 @@ export default function StockPage() {
                     </option>
                   ))}
                 </select>
+              </label>
+              <label className="text-sm font-medium text-slate-700">
+                Date d’entrée *
+                <input className={entryInputClass} type="date" name="movement_date"
+                  value={entryForm.movement_date} onChange={handleEntryChange} required />
               </label>
               <label className="text-sm font-medium text-slate-700">
                 Motif de l’entrée
@@ -1309,6 +1327,11 @@ export default function StockPage() {
           onSubmit={handleExitSubmit}
           className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3"
         >
+          <label className="text-sm font-medium text-slate-700">
+            Date de sortie *
+            <input className={entryInputClass} type="date" name="movement_date"
+              value={exitForm.movement_date} onChange={handleExitChange} required />
+          </label>
           <div>
             <label className="mb-2 block text-sm font-medium text-slate-700">
               Dépôt *
@@ -2786,11 +2809,24 @@ export default function StockPage() {
           />
         </div>
 
+        <form className="mb-4 flex flex-wrap items-end gap-3" onSubmit={(event) => {
+          event.preventDefault();
+          setMovementPeriod(movementPeriodDraft);
+          fetchMovements(movementPeriodDraft);
+        }}>
+          <DateRangeFields value={movementPeriodDraft} onChange={setMovementPeriodDraft} />
+          <button type="submit" className="rounded-xl border border-slate-300 px-4 py-2 text-sm">
+            Afficher la période
+          </button>
+        </form>
+
         <TableCard
           title={`Mouvements (${filteredMovements.length})`}
           rows={filteredMovements}
           emptyText="Aucun mouvement de stock"
           columns={[
+            { key: "effective_date", label: "Date du mouvement",
+              render: (row) => (row.effective_date || "").split("-").reverse().join("/") || "-" },
             { key: "product_name", label: "Produit" },
             { key: "sku", label: "SKU" },
             { key: "warehouse_name", label: "Dépôt" },

@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import api from "../api/axios";
 import SectionTitle from "../components/ui/SectionTitle";
 import StatCard from "../components/ui/StatCard";
+import DateRangeFields from "../components/ui/DateRangeFields";
 import TableCard from "../components/ui/TableCard";
 import { saveBlobResponse } from "../utils/fileDownload";
 
@@ -96,10 +97,27 @@ function renderAccountingStatus(status) {
   );
 }
 
+const initialPeriod = { start_date: "", end_date: "" };
+const expenseColumns = [
+  { key: "expense_date", label: "Date", render: (row) => formatDate(row.expense_date) },
+  { key: "category", label: "Catégorie", render: (row) => row.category?.replaceAll("_", " ") },
+  { key: "description", label: "Dépense" },
+  { key: "reference", label: "Pièce" },
+  { key: "amount", label: "Montant", render: (row) => formatMoney(row.amount) }
+];
+const purchaseColumns = [
+  { key: "product_name", label: "Article" },
+  { key: "sku", label: "SKU" },
+  { key: "invoice_count", label: "Factures" },
+  { key: "amount", label: "Montant des lignes", render: (row) => formatMoney(row.amount) }
+];
+
 const tabItems = [
   { key: "movements", label: "Compte courant" },
   { key: "invoices", label: "Factures fournisseurs" },
-  { key: "payments", label: "Paiements fournisseurs" }
+  { key: "payments", label: "Paiements fournisseurs" },
+  { key: "expenses", label: "Dépenses directes" },
+  { key: "purchases", label: "Achats par article" }
 ];
 
 export default function SupplierAccountsPage() {
@@ -116,6 +134,9 @@ export default function SupplierAccountsPage() {
   const [activeTab, setActiveTab] = useState("movements");
   const [invoiceFilter, setInvoiceFilter] = useState("all");
   const [selectedDetail, setSelectedDetail] = useState(null);
+  const [periodDraft, setPeriodDraft] = useState(initialPeriod);
+  const [period, setPeriod] = useState(initialPeriod);
+  const [purchaseSearch, setPurchaseSearch] = useState("");
 
   useEffect(() => {
     async function fetchSuppliers() {
@@ -182,23 +203,29 @@ export default function SupplierAccountsPage() {
     setInvoiceFilter("all");
     setActiveTab("movements");
 
+    const controller = new AbortController();
     async function fetchStatement() {
       try {
         setLoadingStatement(true);
         setError("");
 
-        const response = await api.get(`/suppliers/${selectedSupplierId}/account-statement`);
-        setStatement(response.data?.data || null);
+        const response = await api.get(`/suppliers/${selectedSupplierId}/account-statement`, {
+          params: period, signal: controller.signal
+        });
+        if (!controller.signal.aborted) setStatement(response.data?.data || null);
       } catch (err) {
-        setStatement(null);
-        setError(err?.response?.data?.message || "Impossible de charger le compte fournisseur.");
+        if (!controller.signal.aborted) {
+          setStatement(null);
+          setError(err?.response?.data?.message || "Impossible de charger le compte fournisseur.");
+        }
       } finally {
-        setLoadingStatement(false);
+        if (!controller.signal.aborted) setLoadingStatement(false);
       }
     }
 
     fetchStatement();
-  }, [selectedSupplierId]);
+    return () => controller.abort();
+  }, [selectedSupplierId, period]);
 
   function focusDetailsTable() {
     window.requestAnimationFrame(() => {
@@ -236,6 +263,7 @@ export default function SupplierAccountsPage() {
       const response = await api.get(
         `/suppliers/${selectedSupplierId}/account-statement.pdf`,
         {
+          params: period,
           responseType: "blob"
         }
       );
@@ -256,6 +284,7 @@ export default function SupplierAccountsPage() {
   }
 
   const summary = statement?.summary || {};
+  const periodSummary = statement?.period_summary || {};
   const supplier = statement?.supplier || null;
 
   const movementColumns = useMemo(
@@ -465,14 +494,25 @@ export default function SupplierAccountsPage() {
       return statement.payments || [];
     }
 
+    if (activeTab === "expenses") return statement.expenses || [];
+    if (activeTab === "purchases") {
+      const term = purchaseSearch.trim().toLowerCase();
+      return (statement.purchases || []).filter((row) =>
+        `${row.product_name} ${row.sku || ""}`.toLowerCase().includes(term)
+      );
+    }
     return statement.movements || [];
-  }, [activeTab, filteredInvoices, statement]);
+  }, [activeTab, filteredInvoices, statement, purchaseSearch]);
 
   const activeColumns =
     activeTab === "invoices"
       ? invoiceColumns
       : activeTab === "payments"
       ? paymentColumns
+      : activeTab === "expenses"
+      ? expenseColumns
+      : activeTab === "purchases"
+      ? purchaseColumns
       : movementColumns;
 
   const activeTitle =
@@ -484,6 +524,10 @@ export default function SupplierAccountsPage() {
         : `Factures fournisseurs (${filteredInvoices.length})`
       : activeTab === "payments"
       ? `Paiements fournisseurs (${statement?.payments?.length || 0})`
+      : activeTab === "expenses"
+      ? `Dépenses directes (${activeRows.length})`
+      : activeTab === "purchases"
+      ? `Achats par article (${activeRows.length})`
       : `Mouvements (${statement?.movements?.length || 0})`;
 
   const detailTitle =
@@ -522,6 +566,16 @@ export default function SupplierAccountsPage() {
             {exportingPdf ? "Export PDF..." : "Etat de compte PDF"}
           </button>
         </div>
+
+        <form className="mb-5 flex flex-wrap items-end gap-3" onSubmit={(event) => {
+          event.preventDefault();
+          setPeriod(periodDraft);
+        }}>
+          <DateRangeFields value={periodDraft} onChange={setPeriodDraft} />
+          <button type="submit" className="rounded-xl bg-brand-600 px-4 py-2 text-sm font-semibold text-white">
+            Appliquer la période
+          </button>
+        </form>
 
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(280px,360px)_1fr]">
           <div>
@@ -591,59 +645,18 @@ export default function SupplierAccountsPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-4">
-        <StatCard
-          title="Total achats"
-          value={formatMoney(summary.total_purchased)}
-          subtitle={
-            <button
-              type="button"
-              onClick={() => openInvoiceList("all")}
-              className="text-sm font-semibold text-brand-700 underline-offset-4 hover:underline"
-            >
-              {Number(summary.total_invoices || 0)} facture(s)
-            </button>
-          }
-        />
-        <StatCard
-          title="Total paye"
-          value={formatMoney(summary.total_paid)}
-          subtitle={
-            <button
-              type="button"
-              onClick={openPaymentsList}
-              className="text-sm font-semibold text-brand-700 underline-offset-4 hover:underline"
-            >
-              {Number(summary.total_payments || 0)} paiement(s)
-            </button>
-          }
-        />
-        <StatCard
-          title="Solde du"
-          value={formatMoney(summary.balance_due)}
-          subtitle={
-            <button
-              type="button"
-              onClick={() => openInvoiceList("open")}
-              className="text-sm font-semibold text-brand-700 underline-offset-4 hover:underline"
-            >
-              {Number(summary.partial_invoices || 0) + Number(summary.issued_invoices || 0)} facture(s) ouvertes
-            </button>
-          }
-        />
-        <StatCard
-          title="Echeances en retard"
-          value={formatMoney(summary.overdue_balance)}
-          subtitle={
-            <button
-              type="button"
-              onClick={() => openInvoiceList("overdue")}
-              className="text-sm font-semibold text-brand-700 underline-offset-4 hover:underline"
-            >
-              {Number(summary.overdue_invoices || 0)} facture(s) echee(s)
-            </button>
-          }
-        />
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+        <StatCard title="Achats facturés sur la période" value={formatMoney(periodSummary.total_purchased)}
+          subtitle={<button type="button" onClick={() => openInvoiceList("all")} className="text-sm font-semibold text-brand-700">Voir les factures</button>} />
+        <StatCard title="Règlements sur la période" value={formatMoney(periodSummary.total_paid)}
+          subtitle={<button type="button" onClick={openPaymentsList} className="text-sm font-semibold text-brand-700">Voir les règlements</button>} />
+        <StatCard title="Dépenses directes sur la période" value={formatMoney(periodSummary.total_direct_expenses)}
+          subtitle={<button type="button" onClick={() => { setActiveTab("expenses"); focusDetailsTable(); }} className="text-sm font-semibold text-brand-700">Voir les dépenses</button>} />
+        <StatCard title="Total décaissé sur la période" value={formatMoney(periodSummary.total_cash_out)}
+          subtitle="Règlements fournisseurs et dépenses directes" />
+        <StatCard title="Solde d’ouverture du compte" value={formatMoney(periodSummary.opening_balance)} />
+        <StatCard title="Solde de clôture du compte" value={formatMoney(periodSummary.closing_balance)}
+          subtitle={`Factures actuellement à régler · ${formatMoney(summary.balance_due)}`} />
       </div>
 
       <div ref={tableSectionRef} className="rounded-3xl border border-slate-100 bg-white p-6 shadow-soft">
@@ -701,6 +714,17 @@ export default function SupplierAccountsPage() {
             </button>
           </div>
         ) : null}
+
+        {activeTab === "purchases" && (
+          <div className="mt-4">
+            <input aria-label="Filtrer les achats par article" value={purchaseSearch}
+              onChange={(event) => setPurchaseSearch(event.target.value)} placeholder="Nom de l’article ou SKU"
+              className="rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            <p className="mt-2 text-sm text-slate-600">
+              Montants issus des lignes de facture, avant remises et taxes globales.
+            </p>
+          </div>
+        )}
 
         <div className="mt-6">
           {loadingStatement ? (
