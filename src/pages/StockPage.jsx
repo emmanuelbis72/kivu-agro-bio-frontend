@@ -22,10 +22,11 @@ function todayInLubumbashi() {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Africa/Lubumbashi" }).format(new Date());
 }
 
-const emptyPeriod = { start_date: "", end_date: "" };
+const emptyPeriod = { start_date: "", end_date: "", supplier_id: "" };
 
 const entryInitial = {
   warehouse_id: "",
+  supplier_id: "",
   movement_date: "",
   reference_type: "manual",
   notes: "",
@@ -281,6 +282,7 @@ export default function StockPage() {
   const [selectedWarehouse, setSelectedWarehouse] = useState("");
   const [search, setSearch] = useState("");
   const [movementSearch, setMovementSearch] = useState("");
+  const [supplierOptions, setSupplierOptions] = useState({ rows: [], loading: true, failed: false });
   const [movementPeriodDraft, setMovementPeriodDraft] = useState(emptyPeriod);
   const [movementPeriod, setMovementPeriod] = useState(emptyPeriod);
   const [transferSearch, setTransferSearch] = useState("");
@@ -398,6 +400,22 @@ export default function StockPage() {
 
   useEffect(() => {
     fetchInitialData();
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.get("/suppliers", { signal: controller.signal })
+      .then(({ data }) => setSupplierOptions({
+        rows: data.data || [],
+        loading: false,
+        failed: false
+      }))
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setSupplierOptions({ rows: [], loading: false, failed: true });
+        }
+      });
+    return () => controller.abort();
   }, []);
 
   async function fetchStockByWarehouse(warehouseId) {
@@ -739,9 +757,10 @@ export default function StockPage() {
       setError("");
       setSuccessMessage("");
 
-      const { warehouse_id, movement_date, reference_type, notes, items } = entryForm;
+      const { warehouse_id, supplier_id, movement_date, reference_type, notes, items } = entryForm;
       const response = await api.post("/stock/entries", {
         warehouse_id: Number(warehouse_id),
+        supplier_id: supplier_id ? Number(supplier_id) : null,
         movement_date,
         reference_type,
         notes: notes.trim(),
@@ -1134,6 +1153,7 @@ export default function StockPage() {
         row.product_name,
         row.sku,
         row.warehouse_name,
+        row.supplier_name,
         row.warehouse_city,
         row.movement_type,
         row.reference_type,
@@ -1200,7 +1220,7 @@ export default function StockPage() {
       return (
         <form onSubmit={handleEntrySubmit} className="space-y-5">
           <fieldset disabled={submitLoading} className="space-y-5">
-            <div className="grid gap-4 rounded-2xl bg-slate-50 p-4 md:grid-cols-2 xl:grid-cols-4">
+            <div className="grid gap-4 rounded-2xl bg-slate-50 p-4 md:grid-cols-2 xl:grid-cols-3">
               <label className="text-sm font-medium text-slate-700">
                 Dépôt de réception *
                 <select className={entryInputClass} name="warehouse_id" value={entryForm.warehouse_id} onChange={handleEntryChange} required>
@@ -1225,6 +1245,25 @@ export default function StockPage() {
                   <option value="supply">Réapprovisionnement</option>
                   <option value="initial_stock">Stock de départ</option>
                 </select>
+              </label>
+              <label className="text-sm font-medium text-slate-700">
+                Fournisseur (facultatif)
+                <select className={entryInputClass} name="supplier_id" value={entryForm.supplier_id}
+                  onChange={handleEntryChange} aria-describedby="stock-entry-supplier-help">
+                  <option value="">Non renseigné</option>
+                  {supplierOptions.rows.map((supplier) => (
+                    <option key={supplier.id} value={supplier.id}>
+                      {supplier.business_name}{supplier.is_active === false ? " (inactif)" : ""}
+                    </option>
+                  ))}
+                </select>
+                <span id="stock-entry-supplier-help" className="mt-1 block text-xs font-normal text-slate-600">
+                  {supplierOptions.loading
+                    ? "Chargement des fournisseurs…"
+                    : supplierOptions.failed
+                    ? "Liste indisponible. Vous pouvez enregistrer une entrée sans fournisseur."
+                    : "Ce fournisseur s’applique à tous les produits. Laissez vide pour un stock de départ."}
+                </span>
               </label>
               <label className="text-sm font-medium text-slate-700">
                 Note ou n° de document (facultatif)
@@ -2815,6 +2854,18 @@ export default function StockPage() {
           fetchMovements(movementPeriodDraft);
         }}>
           <DateRangeFields value={movementPeriodDraft} onChange={setMovementPeriodDraft} />
+          <label className="text-sm font-medium text-slate-700">
+            Fournisseur
+            <select className={entryInputClass} value={movementPeriodDraft.supplier_id}
+              onChange={(event) => setMovementPeriodDraft((prev) => ({
+                ...prev, supplier_id: event.target.value
+              }))}>
+              <option value="">Tous les fournisseurs</option>
+              {supplierOptions.rows.map((supplier) => (
+                <option key={supplier.id} value={supplier.id}>{supplier.business_name}</option>
+              ))}
+            </select>
+          </label>
           <button type="submit" className="rounded-xl border border-slate-300 px-4 py-2 text-sm">
             Afficher la période
           </button>
@@ -2830,6 +2881,7 @@ export default function StockPage() {
             { key: "product_name", label: "Produit" },
             { key: "sku", label: "SKU" },
             { key: "warehouse_name", label: "Dépôt" },
+            { key: "supplier_name", label: "Fournisseur", render: (row) => row.supplier_name || "—" },
             {
               key: "movement_type",
               label: "Type",
