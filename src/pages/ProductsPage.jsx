@@ -483,8 +483,10 @@ export default function ProductsPage() {
           </div>
 
           <div className="md:col-span-2 xl:col-span-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-            L unite de stock est la base de comptabilisation du vrac. Exemple : une matiere
-            premiere stockee en kg peut etre achetee en grammes et sera automatiquement convertie.
+            Choisissez kg pour un vrac pesé ou l pour une huile. Si vous vendez un seul format
+            depuis ce même article, renseignez son contenu, par exemple 150 g. Pour plusieurs
+            formats vendus depuis le même vrac, créez un article par format et reliez-les
+            au vrac dans Production → Recettes produits.
           </div>
 
           <div className="md:col-span-2 xl:col-span-3">

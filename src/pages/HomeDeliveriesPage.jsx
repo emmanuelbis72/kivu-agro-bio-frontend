@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import api from '../api/axios';
 import SectionTitle from '../components/ui/SectionTitle';
 import TableCard from '../components/ui/TableCard';
@@ -12,7 +12,8 @@ function today(offset=0){const d=new Date();d.setUTCDate(d.getUTCDate()+offset);
 const newItem=()=>({product_id:'',quantity:1,unit_price:''});
 const newSale=()=>({label:'',items:[newItem()],currency:'USD',fee_usd:'',fee_cdf:''});
 const newForm=()=>({customer_id:'',warehouse_id:'',delivery_date:today(),courier_name:'Adolphe',split_basis:'sales',fees_recipient:'courier',
-  sales:[newSale()],expenses:[],notes:'',apply_stock:true,status:'recorded',review_acknowledged:false});
+  sales:[newSale()],expenses:[],notes:'',apply_stock:true,apply_accounting:false,status:'recorded',review_acknowledged:false,
+  cdf_per_usd:'',remittances:[]});
 const statusLabel={recorded:'Enregistré',needs_review:'À vérifier',cancelled:'Annulé'};
 
 export default function HomeDeliveriesPage(){
@@ -40,14 +41,15 @@ export default function HomeDeliveriesPage(){
     if(j!==ii)return it;const next={...it,[key]:value};if(key==='product_id'){const p=products.find(p=>Number(p.id)===Number(value));next.description=p?.name || '';next.unit_price=p?.selling_price || '';}
     return next;})})}));}
   function reset(){const a=accounts.find(a=>String(a.id)===String(form.customer_id));setForm({...newForm(),customer_id:a?.id || '',warehouse_id:a?.warehouse_id || ''});setEditing(null);}
-  function edit(day){setEditing(day);setDetail(day);setForm({...day,apply_stock:day.stock_applied,review_acknowledged:false,
+  function edit(day){setEditing(day);setDetail(day);setForm({...day,apply_stock:day.stock_applied,apply_accounting:!!day.accounting_entries?.length,review_acknowledged:false,
+    cdf_per_usd:day.cdf_per_usd??'',remittances:day.remittances || [],
     sales:day.sales.map(s=>({...s,fee_usd:s.fee_usd??'',fee_cdf:s.fee_cdf??'',items:s.items.map(i=>({...i,quantity:i.quantity??'',unit_price:i.unit_price??''}))})),expenses:day.expenses || []});
     document.getElementById('delivery-form')?.scrollIntoView({behavior:'smooth'});}
   async function submit(e){e.preventDefault();setBusy(true);setError('');setSuccess('');try{
     const r=editing?await api.put(`/home-deliveries/${editing.id}`,form):await api.post('/home-deliveries',form);
     setSuccess('Journée de livraison enregistrée.');setDetail(r.data.data);reset();await load();
   }catch(e){setError(e.response?.data?.message || 'Enregistrement impossible.');}finally{setBusy(false);}}
-  async function cancel(day){if(!window.confirm(`Annuler les livraisons du ${day.delivery_date} ? Les sorties de stock de cette journée seront rétablies.`))return;
+  async function cancel(day){if(!window.confirm(`Annuler les livraisons du ${day.delivery_date} ? Le stock sera rétabli et les écritures comptables, y compris les reversements saisis, seront contrepassées.`))return;
     setBusy(true);setError('');try{await api.post(`/home-deliveries/${day.id}/cancel`,{version:day.version});setDetail(null);await load();}
     catch(e){setError(e.response?.data?.message || 'Annulation impossible.');}finally{setBusy(false);}}
   async function exportPdf(){setBusy(true);try{const r=await api.get('/home-deliveries/export/pdf',{params:filters,responseType:'blob'});saveBlobResponse(r,'livraisons-a-domicile.pdf');}
@@ -68,6 +70,10 @@ export default function HomeDeliveriesPage(){
     </div>
     <div className="grid gap-4 md:grid-cols-4">{[['Ventes enregistrées',money(usd.sales)],['Part KAB',money(usd.kab)],['Part livreur avec frais',money(usd.courier)],['Dépenses',money(usd.expenses)]].map(([l,v])=>
       <div key={l} className="rounded-2xl bg-white p-5 shadow-soft"><div className="text-sm text-slate-500">{l}</div><div className="mt-2 text-2xl font-semibold">{v}</div></div>)}</div>
+    <div className="grid gap-4 md:grid-cols-2">
+      <div className="rounded-2xl bg-white p-5 shadow-soft"><div className="text-sm text-slate-500">Reversements reçus</div><div className="mt-2 font-semibold">{money(usd.remitted)} · {money(cdf.remitted,'CDF')}</div></div>
+      <div className="rounded-2xl bg-white p-5 shadow-soft"><div className="text-sm text-slate-500">Solde à reverser à KAB</div><div className="mt-2 font-semibold">{money(usd.outstanding)} · {money(cdf.outstanding,'CDF')}</div></div>
+    </div>
     <div className="rounded-xl bg-slate-50 p-4 text-sm text-slate-700">
       {summary?.deliveries || 0} livraison(s) identifiée(s) · {summary?.needs_review || 0} journée(s) à vérifier : {money(usd.review_sales)} et {money(cdf.review_sales,'CDF')} de ventes hors totaux enregistrés.
       {Number(cdf.sales)>0?<div>Ventes en FC : {money(cdf.sales,'CDF')} · Part KAB : {money(cdf.kab,'CDF')} · Livreur : {money(cdf.courier,'CDF')}</div>:null}
@@ -125,17 +131,39 @@ export default function HomeDeliveriesPage(){
         <button type="button" className={buttonClass} onClick={()=>setField('expenses',[...form.expenses,{category:'transport',label:'Transport',amount:'',currency:'USD'}])}>Ajouter une dépense</button>
       </fieldset>
       <label className="block">Notes<textarea aria-label="Notes de livraison" maxLength={4000} className={inputClass} value={form.notes || ''} onChange={e=>setField('notes',e.target.value)}/></label>
+      <fieldset className="space-y-3 rounded-2xl border border-slate-200 p-4">
+        <legend className="px-2 font-semibold">Comptabilité et reversement reçu</legend>
+        <p className="text-sm text-slate-600">Les ventes, commissions et dépenses sont comptabilisées à la validation. Ajoutez chaque versement réellement reçu par KAB avec sa date et son mode de réception. Le taux de la journée sert à convertir les montants en FC dans le journal en USD.</p>
+        <label className="block max-w-sm">Taux : FC pour 1 USD<input aria-label="Taux FC pour 1 USD" type="number" min="0.000001" step="0.000001" className={inputClass} value={form.cdf_per_usd} onChange={e=>setField('cdf_per_usd',e.target.value)} placeholder="Obligatoire si montants en FC"/></label>
+        {form.remittances.map((payment,i)=>{
+          const update=patch=>setField('remittances',form.remittances.map((p,j)=>j===i?{...p,...patch}:p));
+          return <div key={i} className="grid gap-3 rounded-xl bg-slate-50 p-3 md:grid-cols-3">
+            <label>Montant reçu<input aria-label={`Montant reversement ${i+1}`} required type="number" min="0.01" step="0.01" className={inputClass} value={payment.amount} onChange={e=>update({amount:e.target.value})}/></label>
+            <label>Devise<select aria-label={`Devise reversement ${i+1}`} className={inputClass} value={payment.currency} onChange={e=>update({currency:e.target.value})}><option>USD</option><option>CDF</option></select></label>
+            <label>Date de réception<input aria-label={`Date reversement ${i+1}`} required type="date" min={form.delivery_date} max={today()} className={inputClass} value={payment.date} onChange={e=>update({date:e.target.value})}/></label>
+            <label>Compte de réception<select aria-label={`Mode reversement ${i+1}`} className={inputClass} value={payment.method} onChange={e=>update({method:e.target.value})}><option value="cash">Caisse</option><option value="bank_transfer">Banque</option><option value="mobile_money">Mobile Money</option></select></label>
+            <label>Référence<input aria-label={`Référence reversement ${i+1}`} maxLength={160} className={inputClass} value={payment.reference || ''} onChange={e=>update({reference:e.target.value})}/></label>
+            <button type="button" className={buttonClass} onClick={()=>setField('remittances',form.remittances.filter((_,j)=>j!==i))}>Retirer le versement {i+1}</button>
+          </div>;
+        })}
+        <button type="button" className={buttonClass} onClick={()=>setField('remittances',[...form.remittances,{amount:'',currency:'USD',date:today(),method:'cash',reference:''}])}>Ajouter un reversement reçu</button>
+      </fieldset>
       {historical?<div className="space-y-2 rounded-xl bg-amber-50 p-4 text-sm">
         <div>L’historique importé conserve ses extraits et ses montants annoncés. Son stock n’est pas déduit rétroactivement.</div>
         <label>État de la journée<select aria-label="État de la journée" className={inputClass} value={form.status} onChange={e=>setField('status',e.target.value)}><option value="needs_review">À vérifier</option><option value="recorded">Enregistré / vérifié</option></select></label>
         {editing.status==='needs_review' && form.status==='recorded'?<label className="flex gap-2"><input type="checkbox" required checked={form.review_acknowledged} onChange={e=>setField('review_acknowledged',e.target.checked)}/>J’ai vérifié les réserves et corrigé les montants nécessaires.</label>:null}
-      </div>:<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.apply_stock} onChange={e=>setField('apply_stock',e.target.checked)}/>Déduire les produits ou leurs composants du stock du dépôt</label>}
+        <label className="flex items-center gap-2"><input type="checkbox" checked={form.apply_accounting} disabled={!!editing.accounting_entries?.length} onChange={e=>setField('apply_accounting',e.target.checked)}/>Comptabiliser cette journée historique après vérification</label>
+      </div>:<p className="rounded-xl bg-blue-50 p-4 text-sm text-blue-900">Chaque journée validée déduit les produits ou leurs composants du stock du dépôt et génère les écritures comptables. Un stock insuffisant ou un paramétrage comptable incomplet bloque l’enregistrement.</p>}
       <button disabled={busy} className="rounded-xl bg-brand-600 px-5 py-3 font-semibold text-white disabled:opacity-50">{busy?'Enregistrement…':'Enregistrer la journée'}</button>
     </form>
     {detail?<div id="delivery-detail" className="space-y-3 rounded-3xl bg-white p-6 shadow-soft">
       <div className="flex justify-between"><h2 className="text-lg font-semibold">Détail du {detail.delivery_date} — {detail.courier_name}</h2><button className={buttonClass} onClick={()=>setDetail(null)}>Fermer</button></div>
       <div>{detail.customer_name} · {statusLabel[detail.status]} · {detail.delivery_count} livraison(s)</div>
+      <div className="text-sm">Stock : {detail.stock_applied?'déduit du dépôt':detail.source_key?'historique sans déduction':'non déduit'} · Comptabilité : {detail.accounting_entries?.length?'comptabilisée':detail.status==='cancelled'?'annulée':'non comptabilisée'}</div>
+      {detail.accounting_entries?.length?<div className="flex flex-wrap gap-3">{detail.accounting_entries.map(entry=><Link key={entry.id} className="text-sm font-semibold text-brand-600 underline" to={`/journal-entries/${entry.id}`}>{entry.entry_number}</Link>)}</div>:null}
       {['USD','CDF'].map(c=><p key={c}>Ventes {money(detail.totals[c].sales,c)} · Dépenses {money(detail.totals[c].expenses,c)} · KAB {money(detail.totals[c].kab,c)} · Livreur {money(detail.totals[c].courier,c)}</p>)}
+      {['USD','CDF'].map(c=><p key={`remittance-${c}`}>Reçu par KAB : {money(detail.totals[c].remitted,c)} · Solde à reverser : {money(detail.totals[c].outstanding,c)}</p>)}
+      {detail.remittances?.length?<TableCard title="Reversements reçus par KAB" rows={detail.remittances} columns={[{key:'date',label:'Date'},{key:'amount',label:'Montant',render:p=>money(p.amount,p.currency)},{key:'method',label:'Mode',render:p=>({cash:'Caisse',bank_transfer:'Banque',mobile_money:'Mobile Money'})[p.method]},{key:'reference',label:'Référence'}]}/>:null}
       {detail.source_key?<div className="rounded-xl bg-slate-50 p-3 text-sm">Annoncé par le livreur : commission {detail.reported.commission_usd==null?'non renseignée':money(detail.reported.commission_usd)} ; reste {detail.reported.remittance_usd==null?'non renseigné':money(detail.reported.remittance_usd)}.
         <div>Écart commission : {detail.commission_difference==null?'—':money(detail.commission_difference)} · Écart du reste : {detail.remittance_difference==null?'—':money(detail.remittance_difference)}</div></div>:null}
       {detail.review_reasons?.length?<ul className="list-disc pl-5 text-sm text-amber-800">{detail.review_reasons.map((r,i)=><li key={i}>{r}</li>)}</ul>:null}
@@ -148,6 +176,8 @@ export default function HomeDeliveriesPage(){
       {key:'status',label:'État',render:d=><span className={d.status==='needs_review'?'text-amber-700':'text-slate-700'}>{statusLabel[d.status]}</span>},
       {key:'sales',label:'Ventes USD / FC',render:d=><div>{money(d.totals.USD.sales)}{d.totals.CDF.sales>0?<div>{money(d.totals.CDF.sales,'CDF')}</div>:null}</div>},
       {key:'kab',label:'Part KAB USD',render:d=>money(d.totals.USD.kab)},
+      {key:'outstanding',label:'Solde à reverser',render:d=><div>{money(d.totals.USD.outstanding)}<div>{money(d.totals.CDF.outstanding,'CDF')}</div></div>},
+      {key:'accounting',label:'Stock / comptabilité',render:d=><div className="text-xs">{d.stock_applied?'Stock déduit':'Stock non déduit'}<div>{d.accounting_entries?.length?'Comptabilisé':'Non comptabilisé'}</div></div>},
       {key:'actions',label:'Actions',render:d=><div className="flex flex-wrap gap-2"><button className={buttonClass} onClick={()=>showDetail(d)}>Voir</button>
         {d.status!=='cancelled'?<><button className={buttonClass} disabled={busy} onClick={()=>edit(d)}>Modifier</button><button className={buttonClass} disabled={busy} onClick={()=>cancel(d)}>Annuler</button></>:null}</div>}
     ]}/>}

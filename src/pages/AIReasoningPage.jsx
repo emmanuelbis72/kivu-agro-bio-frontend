@@ -28,6 +28,28 @@ function formatMetricValue(value) {
   return String(value ?? "-");
 }
 
+function formatSafeText(value) {
+  if (value === null || value === undefined || value === "") {
+    return "-";
+  }
+
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => formatSafeText(item)).join("\n");
+  }
+
+  if (typeof value === "object") {
+    return Object.entries(value)
+      .map(([key, item]) => `${humanizeMetricKey(key)}: ${formatMetricValue(item)}`)
+      .join("\n");
+  }
+
+  return String(value);
+}
+
 function formatDate(value) {
   if (!value) return "-";
 
@@ -264,15 +286,17 @@ function buildKnowledgePayload(result, question) {
   const knowledgeKey = `ai_note_${slugify(baseTitle)}_${timestamp}`;
 
   const sections = [
-    `Résumé exécutif :\n${result?.summary || "-"}`,
-    `\nAnalyse détaillée :\n${result?.answer || "-"}`,
+    `Résumé exécutif :\n${formatSafeText(result?.summary)}`,
+    `\nAnalyse détaillée :\n${formatSafeText(result?.answer)}`,
     result?.recommendations?.length
       ? `\nRecommandations :\n- ${result.recommendations
           .map(formatRecommendation)
           .join("\n- ")}`
       : "",
     result?.drivers?.length
-      ? `\nFacteurs / signaux :\n- ${result.drivers.join("\n- ")}`
+      ? `\nFacteurs / signaux :\n- ${result.drivers
+          .map(formatSafeText)
+          .join("\n- ")}`
       : ""
   ].filter(Boolean);
 
@@ -806,7 +830,7 @@ export default function AIReasoningPage() {
             <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-soft">
               <div className="text-sm text-slate-500">Intention détectée</div>
               <div className="mt-2 text-lg font-bold text-slate-900">
-                {result.intent || "-"}
+                {formatSafeText(result.intent)}
               </div>
             </div>
 
@@ -820,7 +844,7 @@ export default function AIReasoningPage() {
             <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-soft">
               <div className="text-sm text-slate-500">Module source</div>
               <div className="mt-2 text-lg font-bold text-slate-900">
-                {sourceModuleLabel}
+                {formatSafeText(sourceModuleLabel)}
               </div>
             </div>
 
@@ -837,7 +861,7 @@ export default function AIReasoningPage() {
               Résumé exécutif
             </div>
             <p className="text-sm leading-7 text-slate-700">
-              {result.summary || "-"}
+              {formatSafeText(result.summary)}
             </p>
           </div>
 
@@ -846,7 +870,7 @@ export default function AIReasoningPage() {
               Analyse détaillée
             </div>
             <p className="text-sm leading-7 text-slate-700 whitespace-pre-line">
-              {result.answer || "-"}
+              {formatSafeText(result.answer)}
             </p>
           </div>
 
@@ -876,13 +900,21 @@ export default function AIReasoningPage() {
               getRowKey={(row) => row.id}
               emptyText="Aucune action prioritaire"
               columns={[
-                { key: "title", label: "Action" },
+                {
+                  key: "title",
+                  label: "Action",
+                  render: (row) => formatSafeText(row.title)
+                },
                 {
                   key: "priority",
                   label: "Priorité",
                   render: (row) => String(row.priority || "-").toUpperCase()
                 },
-                { key: "owner_role", label: "Responsable" },
+                {
+                  key: "owner_role",
+                  label: "Responsable",
+                  render: (row) => formatSafeText(row.owner_role)
+                },
                 {
                   key: "deadline",
                   label: "Échéance",
@@ -899,8 +931,16 @@ export default function AIReasoningPage() {
                           row.target_unit || "USD"
                         }`
                 },
-                { key: "first_step", label: "Première étape" },
-                { key: "success_metric", label: "Résultat attendu" }
+                {
+                  key: "first_step",
+                  label: "Première étape",
+                  render: (row) => formatSafeText(row.first_step)
+                },
+                {
+                  key: "success_metric",
+                  label: "Résultat attendu",
+                  render: (row) => formatSafeText(row.success_metric)
+                }
               ]}
             />
           ) : null}

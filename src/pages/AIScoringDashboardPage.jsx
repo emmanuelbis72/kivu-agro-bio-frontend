@@ -11,6 +11,36 @@ function formatMoney(value) {
   }).format(Number(value || 0));
 }
 
+function formatNumber(value) {
+  return new Intl.NumberFormat("fr-FR", {
+    maximumFractionDigits: 2
+  }).format(Number(value || 0));
+}
+
+function formatDate(value) {
+  if (!value) return "-";
+
+  const date = new Date(`${String(value).slice(0, 10)}T00:00:00`);
+
+  if (Number.isNaN(date.getTime())) {
+    return String(value);
+  }
+
+  return new Intl.DateTimeFormat("fr-FR").format(date);
+}
+
+function formatTarget(row) {
+  if (row?.target_amount === null || row?.target_amount === undefined) {
+    return "-";
+  }
+
+  const unit = row.target_unit || "USD";
+
+  return unit === "USD"
+    ? formatMoney(row.target_amount)
+    : `${formatNumber(row.target_amount)} ${unit}`;
+}
+
 function getStatusBadge(status) {
   const normalized = String(status || "").toLowerCase();
 
@@ -74,6 +104,20 @@ export default function AIScoringDashboardPage() {
   const topProducts = data?.top_priority_products || [];
   const topCustomers = data?.top_risky_customers || [];
   const cash = data?.cash || {};
+  const controlTower = data?.executive_control_tower || {};
+  const actionPlan = Array.isArray(controlTower.action_plan)
+    ? controlTower.action_plan
+    : [];
+  const prioritiesToday = Array.isArray(controlTower.priorities_today)
+    ? controlTower.priorities_today
+    : actionPlan.filter((item) => Number(item.deadline_days || 0) <= 1);
+  const decisionsRequired = Array.isArray(controlTower.decisions_required)
+    ? controlTower.decisions_required
+    : [];
+  const amountAtStake = actionPlan.reduce(
+    (sum, item) => sum + Number(item.amount_at_stake || item.target_amount || 0),
+    0
+  );
 
   const criticalProducts = topProducts.filter(
     (item) => String(item.status).toLowerCase() === "critical"
@@ -112,6 +156,72 @@ export default function AIScoringDashboardPage() {
           subtitle="Règle métier"
         />
       </div>
+
+      <div className="rounded-3xl border border-violet-100 bg-violet-50 p-6 shadow-soft">
+        <div className="text-xs font-semibold uppercase tracking-[0.2em] text-violet-700">
+          Mission IA
+        </div>
+        <div className="mt-2 text-xl font-bold text-violet-950">
+          {controlTower.headline || "Priorités calculées à partir des scores clients, produits et cash."}
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className="rounded-2xl bg-white p-4">
+            <div className="text-sm text-slate-500">Actions aujourd'hui</div>
+            <div className="mt-2 text-2xl font-bold text-slate-900">
+              {prioritiesToday.length}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-white p-4">
+            <div className="text-sm text-slate-500">Montant à protéger</div>
+            <div className="mt-2 text-2xl font-bold text-slate-900">
+              {formatMoney(amountAtStake)}
+            </div>
+          </div>
+          <div className="rounded-2xl bg-white p-4">
+            <div className="text-sm text-slate-500">Décisions à arbitrer</div>
+            <div className="mt-2 text-2xl font-bold text-slate-900">
+              {decisionsRequired.length}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <TableCard
+        title={`Plan d'action IA priorisé (${actionPlan.length})`}
+        rows={actionPlan}
+        getRowKey={(row, index) => row.id || index}
+        emptyText="Aucune action prioritaire calculée"
+        columns={[
+          { key: "domain", label: "Domaine" },
+          { key: "title", label: "Action" },
+          {
+            key: "priority",
+            label: "Priorité",
+            render: (row) => (
+              <span
+                className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${getStatusBadge(
+                  row.priority
+                )}`}
+              >
+                {String(row.priority || "-").toUpperCase()}
+              </span>
+            )
+          },
+          { key: "owner_role", label: "Responsable" },
+          {
+            key: "deadline",
+            label: "Échéance",
+            render: (row) => formatDate(row.deadline)
+          },
+          {
+            key: "target_amount",
+            label: "Objectif",
+            render: (row) => formatTarget(row)
+          },
+          { key: "first_step", label: "Première étape" },
+          { key: "success_metric", label: "Résultat attendu" }
+        ]}
+      />
 
       <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
         <StatCard
@@ -160,6 +270,11 @@ export default function AIScoringDashboardPage() {
             label: "Score"
           },
           {
+            key: "recommended_reorder_quantity",
+            label: "Qté à sécuriser",
+            render: (row) => formatNumber(row.recommended_reorder_quantity)
+          },
+          {
             key: "status",
             label: "Statut",
             render: (row) => (
@@ -172,6 +287,8 @@ export default function AIScoringDashboardPage() {
               </span>
             )
           }
+          ,
+          { key: "first_step", label: "Prochaine étape" }
         ]}
       />
 
@@ -201,6 +318,11 @@ export default function AIScoringDashboardPage() {
             label: "Score valeur"
           },
           {
+            key: "target_collection_amount",
+            label: "À encaisser",
+            render: (row) => formatMoney(row.target_collection_amount)
+          },
+          {
             key: "status",
             label: "Statut",
             render: (row) => (
@@ -213,6 +335,8 @@ export default function AIScoringDashboardPage() {
               </span>
             )
           }
+          ,
+          { key: "first_step", label: "Prochaine étape" }
         ]}
       />
 

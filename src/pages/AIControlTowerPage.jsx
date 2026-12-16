@@ -4,6 +4,18 @@ import SectionTitle from "../components/ui/SectionTitle";
 import StatCard from "../components/ui/StatCard";
 import TableCard from "../components/ui/TableCard";
 
+function formatDate(value) {
+  if (!value) return "-";
+
+  const date = new Date(`${String(value).slice(0, 10)}T00:00:00`);
+
+  if (Number.isNaN(date.getTime())) {
+    return String(value);
+  }
+
+  return new Intl.DateTimeFormat("fr-FR").format(date);
+}
+
 function formatDateTime(value) {
   if (!value) return "-";
 
@@ -43,12 +55,30 @@ function formatNumber(value) {
   }).format(Number(value || 0));
 }
 
+function formatMoney(value) {
+  return new Intl.NumberFormat("fr-FR", {
+    style: "currency",
+    currency: "USD"
+  }).format(Number(value || 0));
+}
+
+function formatTarget(row) {
+  if (row?.target_amount === null || row?.target_amount === undefined) {
+    return row?.amount_at_stake ? formatMoney(row.amount_at_stake) : "-";
+  }
+
+  return row.target_unit === "unites"
+    ? `${formatNumber(row.target_amount)} unités`
+    : formatMoney(row.target_amount);
+}
+
 export default function AIControlTowerPage() {
   const [alerts, setAlerts] = useState([]);
   const [recommendations, setRecommendations] = useState([]);
   const [history, setHistory] = useState([]);
   const [forecasts, setForecasts] = useState([]);
   const [customerScores, setCustomerScores] = useState([]);
+  const [scoringSummary, setScoringSummary] = useState(null);
 
   const [loading, setLoading] = useState(true);
   const [syncLoading, setSyncLoading] = useState(false);
@@ -67,7 +97,8 @@ export default function AIControlTowerPage() {
         api.get("/ai/forecasts"),
         api.get("/ai-scoring/customers", {
           params: { sync: "false" }
-        })
+        }),
+        api.get("/ai-scoring/summary")
       ]);
 
       const [
@@ -75,7 +106,8 @@ export default function AIControlTowerPage() {
         recommendationsRes,
         historyRes,
         forecastsRes,
-        customerScoresRes
+        customerScoresRes,
+        scoringSummaryRes
       ] = results;
       const errors = [];
 
@@ -112,6 +144,13 @@ export default function AIControlTowerPage() {
       } else {
         setCustomerScores([]);
         errors.push("scores clients");
+      }
+
+      if (scoringSummaryRes.status === "fulfilled") {
+        setScoringSummary(scoringSummaryRes.value.data.data || null);
+      } else {
+        setScoringSummary(null);
+        errors.push("mission IA");
       }
 
       if (errors.length > 0) {
@@ -180,6 +219,35 @@ export default function AIControlTowerPage() {
     return formatDateTime(forecasts[0].created_at);
   }, [forecasts]);
 
+  const executiveTower = scoringSummary?.executive_control_tower || {};
+  const actionPlan = useMemo(() => {
+    if (Array.isArray(executiveTower.action_plan)) {
+      return executiveTower.action_plan;
+    }
+
+    return alerts
+      .map((item) => item.practical_action || item.alert_payload?.practical_action)
+      .filter(Boolean);
+  }, [alerts, executiveTower.action_plan]);
+  const prioritiesToday = useMemo(
+    () =>
+      (Array.isArray(executiveTower.priorities_today)
+        ? executiveTower.priorities_today
+        : actionPlan.filter((item) => Number(item.deadline_days || 0) <= 1)
+      ).slice(0, 8),
+    [actionPlan, executiveTower.priorities_today]
+  );
+  const decisionsRequired = Array.isArray(executiveTower.decisions_required)
+    ? executiveTower.decisions_required
+    : [];
+  const amountAtStake = actionPlan.reduce(
+    (sum, item) => sum + Number(item.amount_at_stake || item.target_amount || 0),
+    0
+  );
+  const criticalActions = actionPlan.filter(
+    (item) => String(item.priority || "").toLowerCase() === "critical"
+  ).length;
+
   if (loading) {
     return (
       <div className="rounded-3xl border border-slate-100 bg-white p-8 shadow-soft text-sm text-slate-500">
@@ -218,13 +286,116 @@ export default function AIControlTowerPage() {
         </button>
       </div>
 
-      <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-5">
-        <StatCard title="Alertes ouvertes" value={openAlertsCount} />
-        <StatCard title="Recommandations actives" value={proposedRecommendationsCount} />
-        <StatCard title="Runs IA" value={history.length} />
-        <StatCard title="Prévisions" value={forecasts.length} />
-        <StatCard title="Scores clients" value={customerScores.length} subtitle={`Dernière prévision : ${latestForecastDate}`} />
+      <div className="rounded-3xl border border-violet-100 bg-violet-50 p-6 shadow-soft">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <div className="text-xs font-semibold uppercase tracking-[0.2em] text-violet-700">
+              Mission IA du jour
+            </div>
+            <div className="mt-2 text-2xl font-bold text-violet-950">
+              {executiveTower.headline ||
+                "Transformer les alertes, scores et prévisions en actions suivies."}
+            </div>
+            <div className="mt-3 max-w-4xl text-sm leading-7 text-violet-900">
+              {executiveTower.management_rhythm?.daily ||
+                "Revue de 15 minutes: encaissements promis, actions en retard, ruptures et soldes de trésorerie."}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleSyncAll}
+            disabled={syncLoading}
+            className="rounded-2xl bg-violet-700 px-5 py-3 text-sm font-semibold text-white disabled:opacity-60"
+          >
+            {syncLoading ? "Actualisation..." : "Recalculer les priorités"}
+          </button>
+        </div>
       </div>
+
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-5">
+        <StatCard title="Actions aujourd'hui" value={prioritiesToday.length} />
+        <StatCard title="Actions critiques" value={criticalActions} />
+        <StatCard title="Montant en jeu" value={formatMoney(amountAtStake)} />
+        <StatCard title="Alertes ouvertes" value={openAlertsCount} />
+        <StatCard title="Prévisions" value={forecasts.length} subtitle={`Dernière prévision : ${latestForecastDate}`} />
+      </div>
+
+      <TableCard
+        title={`Priorités à traiter aujourd'hui (${prioritiesToday.length})`}
+        rows={prioritiesToday}
+        getRowKey={(row, index) => row.id || index}
+        emptyText="Aucune action due aujourd'hui"
+        columns={[
+          { key: "domain", label: "Domaine" },
+          { key: "title", label: "Action" },
+          {
+            key: "priority",
+            label: "Priorité",
+            render: (row) => (
+              <span
+                className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${getBadgeClass(
+                  row.priority
+                )}`}
+              >
+                {String(row.priority || "-").toUpperCase()}
+              </span>
+            )
+          },
+          { key: "owner_role", label: "Responsable" },
+          {
+            key: "deadline",
+            label: "Échéance",
+            render: (row) => formatDate(row.deadline)
+          },
+          {
+            key: "target_amount",
+            label: "Objectif",
+            render: (row) => formatTarget(row)
+          },
+          { key: "first_step", label: "Première étape" },
+          { key: "success_metric", label: "Résultat attendu" }
+        ]}
+      />
+
+      <TableCard
+        title={`Décisions de direction (${decisionsRequired.length})`}
+        rows={decisionsRequired}
+        getRowKey={(row, index) => row.action_id || row.alert_code || index}
+        emptyText="Aucune décision bloquante"
+        columns={[
+          { key: "title", label: "Sujet" },
+          { key: "decision", label: "Décision attendue" },
+          {
+            key: "deadline",
+            label: "Échéance",
+            render: (row) => formatDate(row.deadline)
+          }
+        ]}
+      />
+
+      <TableCard
+        title={`Plan opérationnel complet (${actionPlan.length})`}
+        rows={actionPlan.slice(0, 20)}
+        getRowKey={(row, index) => row.id || index}
+        emptyText="Aucun plan d'action disponible"
+        columns={[
+          { key: "domain", label: "Domaine" },
+          { key: "title", label: "Action" },
+          { key: "owner_role", label: "Responsable" },
+          {
+            key: "amount_at_stake",
+            label: "Impact",
+            render: (row) => formatMoney(row.amount_at_stake)
+          },
+          {
+            key: "target_amount",
+            label: "Objectif",
+            render: (row) => formatTarget(row)
+          },
+          { key: "first_step", label: "Prochaine étape" }
+        ]}
+      />
 
       <TableCard
         title={`Alertes IA (${alerts.length})`}
@@ -243,6 +414,15 @@ export default function AIControlTowerPage() {
             )
           },
           { key: "resolution_state", label: "État" },
+          {
+            key: "recommendation",
+            label: "Action recommandée",
+            render: (row) =>
+              row.recommendation ||
+              row.alert_payload?.recommendation ||
+              row.practical_action?.action ||
+              "-"
+          },
           {
             key: "detected_at",
             label: "Détectée le",
@@ -268,6 +448,10 @@ export default function AIControlTowerPage() {
             )
           },
           { key: "decision_state", label: "Décision" },
+          {
+            key: "summary",
+            label: "Résumé"
+          },
           {
             key: "created_at",
             label: "Créée le",
@@ -333,7 +517,12 @@ export default function AIControlTowerPage() {
             label: "Valeur stratégique",
             render: (row) => formatNumber(row.strategic_value_score)
           },
-          { key: "customer_segment", label: "Segment" },
+          {
+            key: "target_collection_amount",
+            label: "À encaisser",
+            render: (row) => formatMoney(row.target_collection_amount)
+          },
+          { key: "first_step", label: "Prochaine étape" },
           { key: "score_date", label: "Date score" }
         ]}
       />

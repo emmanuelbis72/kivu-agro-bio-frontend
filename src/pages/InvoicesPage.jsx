@@ -7,7 +7,8 @@ import TableCard from "../components/ui/TableCard";
 const initialItem = {
   product_id: "",
   quantity: "",
-  unit_price: ""
+  unit_price: "",
+  package_variant: ""
 };
 
 const initialForm = {
@@ -69,7 +70,14 @@ function getAccountingBadge(row) {
   );
 }
 
+function packageVariantKey(item) {
+  return JSON.stringify([Number(item.package_size), item.package_unit]);
+}
+
 function getVariantLabel(item) {
+  if (item.stock_form === "package") {
+    return `${Number(item.package_size)} ${item.package_unit} par paquet`;
+  }
   return item?.product_role === "finished_product" ? "Produit fini" : "Produit";
 }
 
@@ -98,6 +106,25 @@ export default function InvoicesPage() {
   const [lineSearch, setLineSearch] = useState("");
   const [form, setForm] = useState(initialForm);
   const [editingInvoiceId, setEditingInvoiceId] = useState(null);
+  const [packageStock, setPackageStock] = useState(null);
+  const warehouseId = form.warehouse_id;
+
+  useEffect(() => {
+    if (!warehouseId) return;
+    const controller = new AbortController();
+    api.get(`/stock/warehouse/${warehouseId}`, { signal: controller.signal })
+      .then(({ data }) => setPackageStock({
+        warehouseId,
+        rows: (data.data || []).filter((row) => row.stock_form === "package")
+      }))
+      .catch(() => {
+        if (!controller.signal.aborted) setPackageStock({ warehouseId, rows: [], failed: true });
+      });
+    return () => controller.abort();
+  }, [warehouseId, editingInvoiceId]);
+
+  const packageRows = packageStock?.warehouseId === warehouseId ? packageStock.rows : [];
+
 
   const pdfBaseUrl = import.meta.env.VITE_API_BASE_URL;
 
@@ -274,6 +301,7 @@ export default function InvoicesPage() {
       const updatedItems = [...prev.items];
       updatedItems[index] = {
         ...updatedItems[index],
+        ...(field === "product_id" ? { package_variant: "" } : {}),
         [field]: value
       };
 
@@ -356,11 +384,18 @@ export default function InvoicesPage() {
         return;
       }
 
-      const normalizedItems = form.items.map((item) => ({
-        product_id: Number(item.product_id),
-        quantity: Number(item.quantity),
-        unit_price: Number(item.unit_price)
-      }));
+      const normalizedItems = form.items.map((item) => {
+        const line = {
+          product_id: Number(item.product_id),
+          quantity: Number(item.quantity),
+          unit_price: Number(item.unit_price)
+        };
+        if (item.package_variant) {
+          const [package_size, package_unit] = JSON.parse(item.package_variant);
+          Object.assign(line, { stock_form: "package", package_size, package_unit });
+        }
+        return line;
+      });
 
       const distinctProductIds = normalizedItems
         .map((item) => item.product_id)
@@ -412,7 +447,7 @@ export default function InvoicesPage() {
       const stockMessage =
         unconfiguredRecipeCount > 0
           ? ` ${unconfiguredRecipeCount} produit(s) sans recette : facture acceptee, consommation non calculee.`
-          : " La consommation en vrac a ete calculee sans bloquer la facture.";
+          : " Le stock du dépôt a été déduit.";
 
       if (accounting?.status === "posted") {
         setSuccessMessage(
@@ -505,7 +540,8 @@ export default function InvoicesPage() {
         items: (invoice.items || []).map((item) => ({
           product_id: String(item.product_id || ""),
           quantity: String(Number(item.quantity || 0)),
-          unit_price: String(Number(item.unit_price || 0))
+          unit_price: String(Number(item.unit_price || 0)),
+          package_variant: item.stock_form === "package" ? packageVariantKey(item) : ""
         }))
       });
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -761,7 +797,13 @@ export default function InvoicesPage() {
             </div>
 
             <div className="space-y-4">
-              {form.items.map((item, index) => (
+              {form.items.map((item, index) => {
+                const variants = packageRows.filter(
+                  (row) => Number(row.product_id) === Number(item.product_id)
+                );
+                const selectedVariantIsMissing = item.package_variant &&
+                  !variants.some((row) => packageVariantKey(row) === item.package_variant);
+                return (
                 <div
                   key={index}
                   className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200 p-4 md:grid-cols-4"
@@ -832,6 +874,29 @@ export default function InvoicesPage() {
                     />
                   </div>
 
+                  {(variants.length > 0 || item.package_variant) && (
+                    <label className="text-sm font-medium text-slate-700">
+                      Stock à déduire
+                      <select
+                        className="mt-2 w-full rounded-2xl border border-slate-300 px-4 py-3"
+                        value={item.package_variant}
+                        onChange={(event) => handleItemChange(index, "package_variant", event.target.value)}
+                      >
+                        <option value="">Vrac ou recette du produit</option>
+                        {selectedVariantIsMissing && (
+                          <option value={item.package_variant}>
+                            Paquets de {JSON.parse(item.package_variant).join(" ")}
+                          </option>
+                        )}
+                        {variants.map((row) => (
+                          <option key={row.id} value={packageVariantKey(row)}>
+                            Paquets de {Number(row.package_size)} {row.package_unit} ({Number(row.quantity)} en stock)
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
                   <div className="flex items-end gap-2">
                     <button
                       type="button"
@@ -849,8 +914,14 @@ export default function InvoicesPage() {
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
+            {packageStock?.warehouseId === warehouseId && packageStock.failed && (
+              <p className="mt-3 text-sm text-amber-800">
+                Les formats en stock de ce dépôt sont momentanément indisponibles.
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">

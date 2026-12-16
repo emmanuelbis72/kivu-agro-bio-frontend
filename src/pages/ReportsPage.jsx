@@ -1849,6 +1849,40 @@ const reportConfigs = {
     ],
     emptyText: "Aucune vente de produit sur cette periode"
   },
+  product_ranking: {
+    exportKey: "product-ranking",
+    label: "Classement des produits",
+    description:
+      "Classement complet du produit le plus facture au moins facture, selon la quantite totale vendue sur la periode choisie.",
+    endpoint: "/reports/product-ranking",
+    buildParams: (filters, forExport = false) => ({
+      start_date: filters.start_date,
+      end_date: filters.end_date,
+      invoice_status: filters.invoice_status || undefined,
+      limit: forExport ? 5000 : 5000
+    }),
+    exportFilename: (filters) =>
+      `classement-produits-${filters.start_date || "debut"}-${filters.end_date || "fin"}.csv`,
+    summaryCards: (summary) => [
+      { title: "Produits factures", value: Number(summary.total_products || 0) },
+      { title: "Quantite totale", value: formatNumber(summary.total_quantity) },
+      { title: "Chiffre d'affaires", value: formatMoney(summary.total_sales_amount) },
+      { title: "Produit No 1", value: summary.leader_product || "-" }
+    ],
+    columns: [
+      { key: "rank", label: "Rang", render: (row) => `#${row.rank}`, csvValue: (row) => row.rank },
+      { key: "product_name", label: "Produit", csvValue: (row) => row.product_name },
+      { key: "sku", label: "SKU", csvValue: (row) => row.sku || "" },
+      { key: "category", label: "Categorie", csvValue: (row) => row.category || "" },
+      { key: "total_quantity", label: "Quantite totale", render: (row) => formatNumber(row.total_quantity), csvValue: (row) => row.total_quantity },
+      { key: "quantity_share_percent", label: "Part du volume", render: (row) => formatPercent(row.quantity_share_percent), csvValue: (row) => row.quantity_share_percent },
+      { key: "invoices_count", label: "Factures", render: (row) => Number(row.invoices_count || 0), csvValue: (row) => row.invoices_count },
+      { key: "customers_count", label: "Clients", render: (row) => Number(row.customers_count || 0), csvValue: (row) => row.customers_count },
+      { key: "total_sales_amount", label: "Chiffre d'affaires", render: (row) => formatMoney(row.total_sales_amount), csvValue: (row) => row.total_sales_amount },
+      { key: "last_invoice_date", label: "Derniere vente", render: (row) => formatDate(row.last_invoice_date), csvValue: (row) => formatDate(row.last_invoice_date) }
+    ],
+    emptyText: "Aucun produit facture sur cette periode"
+  },
   stock_state: {
     exportKey: "stock-state",
     label: "Etat de stock",
@@ -2282,6 +2316,7 @@ const reportSections = [
       "margin_by_customer",
       "sales_by_category",
       "sales_by_commercial",
+      "product_ranking",
       "product_ledger",
       "product_sales"
     ]
@@ -3333,7 +3368,7 @@ export default function ReportsPage() {
             </div>
           ) : null}
 
-          {activeReport === "product_sales" || activeReport === "product_ledger" ? (
+          {activeReport === "product_sales" || activeReport === "product_ledger" || activeReport === "product_ranking" ? (
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-5">
               <div>
                 <label className="mb-2 block text-sm font-medium text-slate-700">
@@ -3361,7 +3396,7 @@ export default function ReportsPage() {
                 />
               </div>
 
-              <div>
+              {activeReport !== "product_ranking" ? <div>
                 <label className="mb-2 block text-sm font-medium text-slate-700">
                   Depots
                 </label>
@@ -3381,9 +3416,9 @@ export default function ReportsPage() {
                 <div className="mt-2 text-xs text-slate-500">
                   Maintiens `Ctrl` ou `Cmd` pour choisir plusieurs depots.
                 </div>
-              </div>
+              </div> : null}
 
-              <div>
+              {activeReport !== "product_ranking" ? <div>
                 <label className="mb-2 block text-sm font-medium text-slate-700">
                   Clients
                 </label>
@@ -3403,9 +3438,9 @@ export default function ReportsPage() {
                 <div className="mt-2 text-xs text-slate-500">
                   Tu peux choisir un ou plusieurs clients.
                 </div>
-              </div>
+              </div> : null}
 
-              <div>
+              {activeReport !== "product_ranking" ? <div>
                 <label className="mb-2 block text-sm font-medium text-slate-700">
                   Produits
                 </label>
@@ -3425,7 +3460,7 @@ export default function ReportsPage() {
                 <div className="mt-2 text-xs text-slate-500">
                   Tu peux comparer plusieurs produits dans un seul etat.
                 </div>
-              </div>
+              </div> : null}
 
               {activeReport === "product_ledger" ? (
                 <div>

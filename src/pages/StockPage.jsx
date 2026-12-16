@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import api from "../api/axios";
 import SectionTitle from "../components/ui/SectionTitle";
 import TableCard from "../components/ui/TableCard";
@@ -6,18 +6,25 @@ import { saveBlobResponse } from "../utils/fileDownload";
 
 const allowedUnits = ["g", "kg", "ml", "l", "unit", "piece"];
 
-const entryInitial = {
-  warehouse_id: "",
+const entryLineInitial = {
+  id: 0,
   product_id: "",
   quantity: "",
   quantity_unit: "kg",
   stock_form: "bulk",
   package_size: "",
   package_unit: "unit",
-  unit_cost: "",
-  reference_type: "manual",
-  notes: ""
+  unit_cost: ""
 };
+
+const entryInitial = {
+  warehouse_id: "",
+  reference_type: "manual",
+  notes: "",
+  items: [entryLineInitial]
+};
+
+const entryInputClass = "mt-2 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 outline-none focus:border-brand-500";
 
 const exitInitial = {
   warehouse_id: "",
@@ -114,21 +121,19 @@ function normalizeUnit(value, fallback = "unit") {
   return unit || fallback;
 }
 
+function compatibleUnits(unit) {
+  if (unit === "g" || unit === "kg") return ["g", "kg"];
+  if (unit === "ml" || unit === "l") return ["ml", "l"];
+  return ["unit"];
+}
+
 function getProductLabel(product) {
   if (!product) return "";
   return `${product.name} (${product.sku})`;
 }
 
-function getStockFormLabel(stockForm) {
-  return stockForm === "package" ? "Produit fini conditionne" : "Produit fini";
-}
-
 function getVariantLabel(row) {
   if (!row) return "-";
-
-  if (row.product_role === "finished_product") {
-    return "Produit fini";
-  }
 
   if (row.stock_form === "package") {
     const size = row.package_size ? Number(row.package_size) : null;
@@ -141,7 +146,7 @@ function getVariantLabel(row) {
     return "Paquet";
   }
 
-  return "Stock";
+  return "Vrac";
 }
 
 function getStockDisplay(row) {
@@ -204,7 +209,7 @@ function renderStockFormFields(form, onChange, formKey = "stock_form") {
           onChange={onChange}
           className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
         >
-          <option value="bulk">Produit fini</option>
+          <option value="bulk">Vrac</option>
           <option value="package">Paquet</option>
         </select>
       </div>
@@ -276,9 +281,33 @@ export default function StockPage() {
   });
 
   const [entryForm, setEntryForm] = useState(entryInitial);
+  const nextEntryLineId = useRef(1);
   const [exitForm, setExitForm] = useState(exitInitial);
   const [adjustmentForm, setAdjustmentForm] = useState(adjustmentInitial);
   const [transferForm, setTransferForm] = useState(transferInitial);
+  const [transferSourceStock, setTransferSourceStock] = useState(null);
+  const sourceWarehouseId = transferForm.source_warehouse_id;
+
+  useEffect(() => {
+    if (activeTab !== "transfer" || !sourceWarehouseId) return;
+    const controller = new AbortController();
+    api.get(`/stock/warehouse/${sourceWarehouseId}`, { signal: controller.signal })
+      .then(({ data }) => setTransferSourceStock({
+        warehouseId: sourceWarehouseId,
+        rows: (data.data || []).filter((row) => Number(row.quantity) > 0)
+      }))
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setTransferSourceStock({ warehouseId: sourceWarehouseId, rows: [], failed: true });
+        }
+      });
+    return () => controller.abort();
+  }, [activeTab, sourceWarehouseId]);
+
+  const sourceRows = transferSourceStock?.warehouseId === sourceWarehouseId
+    ? transferSourceStock.rows
+    : [];
+
   const [packageTransformForm, setPackageTransformForm] = useState(
     packageTransformInitial
   );
@@ -494,18 +523,42 @@ export default function StockPage() {
 
   function handleEntryChange(event) {
     const { name, value } = event.target;
-    setEntryForm((prev) => {
-      const next = { ...prev, [name]: value };
+    setEntryForm((prev) => ({ ...prev, [name]: value }));
+  }
 
-      if (name === "product_id") {
-        const product = products.find(
-          (item) => Number(item.id) === Number(value)
-        );
-        next.quantity_unit = product?.stock_unit || "unit";
-      }
+  function updateEntryLine(id, field, value) {
+    setEntryForm((prev) => ({
+      ...prev,
+      items: prev.items.map((line) => {
+        if (line.id !== id) return line;
+        if (field !== "product_id") return { ...line, [field]: value };
 
-      return next;
-    });
+        const product = activeProducts.find((row) => String(row.id) === value);
+        const [smallUnit, bulkUnit] = compatibleUnits(product?.stock_unit || product?.unit);
+        return {
+          ...line,
+          product_id: value,
+          quantity_unit: bulkUnit || smallUnit,
+          package_size: product?.pack_size ?? "",
+          package_unit: product?.pack_unit || "unit"
+        };
+      })
+    }));
+  }
+
+  function addEntryLine() {
+    const id = nextEntryLineId.current++;
+    setEntryForm((prev) => ({
+      ...prev,
+      items: [...prev.items, { ...entryLineInitial, id }]
+    }));
+  }
+
+  function removeEntryLine(id) {
+    setEntryForm((prev) => ({
+      ...prev,
+      items: prev.items.filter((line) => line.id !== id)
+    }));
   }
 
   function handleExitChange(event) {
@@ -520,7 +573,16 @@ export default function StockPage() {
 
   function handleTransferChange(event) {
     const { name, value } = event.target;
-    setTransferForm((prev) => ({ ...prev, [name]: value }));
+    setTransferForm((prev) => ({
+      ...prev,
+      [name]: value,
+      ...(name === "source_warehouse_id" ? {
+        items: [{ ...transferItemInitial }],
+        destination_warehouse_id: prev.destination_warehouse_id === value
+          ? ""
+          : prev.destination_warehouse_id
+      } : {})
+    }));
   }
 
   function handleTransferItemChange(index, field, value) {
@@ -531,11 +593,17 @@ export default function StockPage() {
         [field]: value
       };
 
-      if (field === "product_id") {
-        const product = products.find(
-          (item) => Number(item.id) === Number(value)
-        );
-        items[index].quantity_unit = product?.stock_unit || "unit";
+      if (field === "variant_id") {
+        const variant = sourceRows.find((row) => String(row.id) === value);
+        const [smallUnit, bulkUnit] = compatibleUnits(variant?.stock_unit || variant?.unit);
+        Object.assign(items[index], {
+          product_id: variant ? String(variant.product_id) : "",
+          stock_form: variant?.stock_form || "bulk",
+          package_size: variant?.package_size || "",
+          package_unit: variant?.package_unit || "unit",
+          quantity_unit: bulkUnit || smallUnit,
+          quantity: ""
+        });
       }
 
       return {
@@ -567,7 +635,16 @@ export default function StockPage() {
 
   function handlePackageTransformChange(event) {
     const { name, value } = event.target;
-    setPackageTransformForm((prev) => ({ ...prev, [name]: value }));
+    setPackageTransformForm((prev) => {
+      const next = { ...prev, [name]: value };
+      if (name === "target_product_id") {
+        const product = finishedProducts.find((row) => String(row.id) === value);
+        next.package_size = product?.pack_size ?? "";
+        next.package_unit = product?.pack_unit || "unit";
+      }
+      if (name === "source_product_id") next.source_quantity = "";
+      return next;
+    });
   }
 
   function handleMixtureChange(event) {
@@ -651,60 +728,44 @@ export default function StockPage() {
       setError("");
       setSuccessMessage("");
 
-      const payload = {
-        warehouse_id: Number(entryForm.warehouse_id),
-        product_id: Number(entryForm.product_id),
-        quantity: Number(entryForm.quantity),
-        quantity_unit:
-          entryForm.stock_form === "bulk"
-            ? normalizeUnit(entryForm.quantity_unit)
-            : undefined,
-        stock_form: entryForm.stock_form,
-        package_size:
-          entryForm.stock_form === "package"
-            ? Number(entryForm.package_size)
-            : undefined,
-        package_unit:
-          entryForm.stock_form === "package"
-            ? normalizeUnit(entryForm.package_unit)
-            : undefined,
-        unit_cost: entryForm.unit_cost === "" ? 0 : Number(entryForm.unit_cost),
-        reference_type: entryForm.reference_type,
-        notes: entryForm.notes.trim()
-      };
-
-      const response = await api.post("/stock/entry", payload);
-      const accounting = response.data?.data?.accounting || null;
-
-      if (accounting?.status === "posted") {
-        setSuccessMessage(
-          `Entrée de stock enregistrée et comptabilisée (${accounting.entry_number}).`
-        );
-      } else if (accounting?.status === "skipped") {
-        setSuccessMessage(
-          `Entrée de stock enregistrée. Comptabilisation ignorée : ${
-            accounting.reason || "paramétrage incomplet"
-          }.`
-        );
-      } else if (accounting?.status === "error") {
-        setSuccessMessage(
-          `Entrée de stock enregistrée. Comptabilisation en erreur : ${
-            accounting.reason || "erreur inconnue"
-          }.`
-        );
-      } else {
-        setSuccessMessage("Entrée de stock enregistrée avec succès.");
-      }
-      resetForms();
-      await fetchStockByWarehouse(selectedWarehouse);
-      await fetchMovements();
-      await fetchBulkReport();
-    } catch (err) {
-      setError(
-        err?.response?.data?.message ||
-          err?.message ||
-          "Erreur lors de l’entrée de stock."
+      const { warehouse_id, reference_type, notes, items } = entryForm;
+      const response = await api.post("/stock/entries", {
+        warehouse_id: Number(warehouse_id),
+        reference_type,
+        notes: notes.trim(),
+        items: items.map((line) => {
+          const packaged = line.stock_form === "package";
+          return {
+            product_id: Number(line.product_id),
+            quantity: Number(line.quantity),
+            stock_form: line.stock_form,
+            quantity_unit: packaged ? undefined : normalizeUnit(line.quantity_unit),
+            package_size: packaged ? Number(line.package_size) : undefined,
+            package_unit: packaged ? normalizeUnit(line.package_unit) : undefined,
+            unit_cost: Number(line.unit_cost || 0)
+          };
+        })
+      });
+      const savedItems = response.data.data.items;
+      const accountingIssues = savedItems.filter(
+        ({ accounting }) => accounting && accounting.status !== "posted"
       );
+      const savedMessage = savedItems.length === 1
+        ? "1 ligne ajoutée au stock."
+        : `${savedItems.length} lignes ajoutées au stock.`;
+      setSuccessMessage(savedMessage);
+      setEntryForm({ ...entryInitial, warehouse_id, reference_type });
+      await Promise.all([
+        fetchStockByWarehouse(selectedWarehouse),
+        fetchMovements(),
+        fetchBulkReport()
+      ]);
+      if (accountingIssues.length) {
+        setError(`Comptabilisation à vérifier pour ${accountingIssues.length} ligne(s). ${accountingIssues[0].accounting.reason || ""}`);
+      }
+    } catch (err) {
+      const detail = err?.response?.data;
+      setError(detail?.errors?.join(" ") || detail?.message || err.message || "Erreur lors de l’entrée de stock.");
     } finally {
       setSubmitLoading(false);
     }
@@ -755,6 +816,12 @@ export default function StockPage() {
   async function handleAdjustmentSubmit(event) {
     event.preventDefault();
 
+    if (adjustmentForm.new_quantity.trim() === "") {
+      setSuccessMessage("");
+      setError("Saisissez le stock compté dans le dépôt.");
+      return;
+    }
+
     try {
       setSubmitLoading(true);
       setError("");
@@ -788,7 +855,8 @@ export default function StockPage() {
       await fetchMovements();
     } catch (err) {
       setError(
-        err?.response?.data?.message ||
+        err?.response?.data?.errors?.[0] ||
+          err?.response?.data?.message ||
           err?.message ||
           "Erreur lors de l’ajustement de stock."
       );
@@ -884,7 +952,9 @@ export default function StockPage() {
         warehouse_id: Number(packageTransformForm.warehouse_id),
         source_product_id: Number(packageTransformForm.source_product_id),
         target_product_id: Number(packageTransformForm.target_product_id),
-        source_quantity: Number(packageTransformForm.source_quantity),
+        source_quantity: packageTransformForm.source_quantity === ""
+          ? null
+          : Number(packageTransformForm.source_quantity),
         target_quantity: Number(packageTransformForm.target_quantity),
         package_size: Number(packageTransformForm.package_size),
         package_unit: normalizeUnit(packageTransformForm.package_unit),
@@ -896,7 +966,7 @@ export default function StockPage() {
       };
 
       await api.post("/stock/transform/package", payload);
-      setSuccessMessage("Transformation de produit fini enregistrée avec succès.");
+      setSuccessMessage("Conditionnement enregistré.");
       resetForms();
       await fetchStockByWarehouse(selectedWarehouse);
       await fetchMovements();
@@ -1115,149 +1185,120 @@ export default function StockPage() {
   function renderStockForm() {
     if (activeTab === "entry") {
       return (
-        <form
-          onSubmit={handleEntrySubmit}
-          className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3"
-        >
-          <div>
-            <label className="mb-2 block text-sm font-medium text-slate-700">
-              Dépôt *
-            </label>
-            <select
-              name="warehouse_id"
-              value={entryForm.warehouse_id}
-              onChange={handleEntryChange}
-              className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
-            >
-              <option value="">Sélectionner</option>
-              {warehouses.map((warehouse) => (
-                <option key={warehouse.id} value={warehouse.id}>
-                  {warehouse.name} - {warehouse.city}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-2 block text-sm font-medium text-slate-700">
-              Produit *
-            </label>
-            <select
-              name="product_id"
-              value={entryForm.product_id}
-              onChange={handleEntryChange}
-              className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
-            >
-              <option value="">Sélectionner</option>
-              {activeProducts.map((product) => (
-                <option key={product.id} value={product.id}>
-                  {getProductLabel(product)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-2 block text-sm font-medium text-slate-700">
-              Quantité *
-            </label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              name="quantity"
-              value={entryForm.quantity}
-              onChange={handleEntryChange}
-              className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
-              placeholder="Ex: 25"
-            />
-          </div>
-
-          {entryForm.stock_form === "bulk" ? (
-            <div>
-              <label className="mb-2 block text-sm font-medium text-slate-700">
-                Unite saisie *
-              </label>
-              <select
-                name="quantity_unit"
-                value={entryForm.quantity_unit}
-                onChange={handleEntryChange}
-                className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
-              >
-                {allowedUnits
-                  .filter((unit) => unit !== "piece")
-                  .map((unit) => (
-                    <option key={unit} value={unit}>
-                      {unit}
+        <form onSubmit={handleEntrySubmit} className="space-y-5">
+          <fieldset disabled={submitLoading} className="space-y-5">
+            <div className="grid gap-4 rounded-2xl bg-slate-50 p-4 md:grid-cols-3">
+              <label className="text-sm font-medium text-slate-700">
+                Dépôt de réception *
+                <select className={entryInputClass} name="warehouse_id" value={entryForm.warehouse_id} onChange={handleEntryChange} required>
+                  <option value="">Sélectionner un dépôt</option>
+                  {warehouses.map((warehouse) => (
+                    <option key={warehouse.id} value={warehouse.id}>
+                      {warehouse.name} - {warehouse.city}
                     </option>
                   ))}
-              </select>
+                </select>
+              </label>
+              <label className="text-sm font-medium text-slate-700">
+                Motif de l’entrée
+                <select className={entryInputClass} name="reference_type" value={entryForm.reference_type} onChange={handleEntryChange}>
+                  <option value="manual">Autre entrée</option>
+                  <option value="purchase">Achat fournisseur</option>
+                  <option value="supply">Réapprovisionnement</option>
+                  <option value="initial_stock">Stock de départ</option>
+                </select>
+              </label>
+              <label className="text-sm font-medium text-slate-700">
+                Note ou n° de document (facultatif)
+                <input className={entryInputClass} name="notes" value={entryForm.notes} onChange={handleEntryChange} placeholder="Ex. bon de livraison BL-024" />
+              </label>
             </div>
-          ) : null}
 
-          {renderStockFormFields(entryForm, handleEntryChange)}
+            <p className="text-sm text-slate-600">
+              Pour un achat en sac ou en bidon, saisissez le poids ou le volume total.
+              Pour des paquets ou flacons déjà prêts à vendre, saisissez leur nombre et le contenu de chacun.
+            </p>
 
-          <div>
-            <label className="mb-2 block text-sm font-medium text-slate-700">
-              Coût unitaire
-            </label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              name="unit_cost"
-              value={entryForm.unit_cost}
-              onChange={handleEntryChange}
-              className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
-              placeholder="0"
-            />
-          </div>
-
-          <div>
-            <label className="mb-2 block text-sm font-medium text-slate-700">
-              Référence
-            </label>
-            <select
-              name="reference_type"
-              value={entryForm.reference_type}
-              onChange={handleEntryChange}
-              className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
-            >
-              <option value="manual">manual</option>
-              <option value="purchase">purchase</option>
-              <option value="supply">supply</option>
-              <option value="initial_stock">initial_stock</option>
-            </select>
-          </div>
-
-          <div className="md:col-span-2 xl:col-span-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-            L’entrée en dépôt définit maintenant la forme réelle du stock :
-            produit fini ou conditionne.
-          </div>
-
-          <div className="md:col-span-2 xl:col-span-3">
-            <label className="mb-2 block text-sm font-medium text-slate-700">
-              Notes
-            </label>
-            <textarea
-              name="notes"
-              value={entryForm.notes}
-              onChange={handleEntryChange}
-              rows="3"
-              className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
-              placeholder="Stock initial, achat, réception..."
-            />
-          </div>
-
-          <div className="md:col-span-2 xl:col-span-3">
-            <button
-              type="submit"
-              disabled={submitLoading}
-              className="rounded-2xl bg-brand-600 px-5 py-3 text-sm font-semibold text-white disabled:opacity-60"
-            >
-              {submitLoading ? "Enregistrement..." : "Enregistrer l’entrée"}
-            </button>
-          </div>
+            <div className="space-y-3">
+              {entryForm.items.map((line, index) => {
+                const product = activeProducts.find((row) => String(row.id) === line.product_id);
+                const baseUnit = product?.stock_unit || product?.unit;
+                const units = compatibleUnits(baseUnit || line.quantity_unit);
+                const packaged = line.stock_form === "package";
+                const update = (event) => updateEntryLine(line.id, event.target.name, event.target.value);
+                return (
+                  <fieldset key={line.id} className="rounded-2xl border border-slate-200 p-4">
+                    <legend className="px-2 text-sm font-semibold text-slate-900">Produit {index + 1}</legend>
+                    <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+                      <label className="text-sm font-medium text-slate-700 xl:col-span-2">
+                        Produit *
+                        <select className={entryInputClass} name="product_id" value={line.product_id} onChange={update} required>
+                          <option value="">Sélectionner un produit</option>
+                          {activeProducts.map((item) => (
+                            <option key={item.id} value={item.id}>{getProductLabel(item)}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="text-sm font-medium text-slate-700">
+                        Reçu sous quelle forme ?
+                        <select className={entryInputClass} name="stock_form" value={line.stock_form} onChange={update}>
+                          <option value="bulk">{units.length === 1 ? "À l’unité" : "En vrac (poids ou volume)"}</option>
+                          <option value="package">Déjà en paquets ou flacons</option>
+                        </select>
+                      </label>
+                      <label className="text-sm font-medium text-slate-700">
+                        {packaged ? "Nombre de paquets ou flacons *" : "Quantité reçue *"}
+                        <input className={entryInputClass} type="number" name="quantity" value={line.quantity} onChange={update}
+                          min={packaged ? "1" : "0.000001"} step={packaged ? "1" : "0.000001"} required />
+                      </label>
+                      {packaged ? (
+                        <>
+                          <label className="text-sm font-medium text-slate-700">
+                            Contenu par paquet *
+                            <input className={entryInputClass} type="number" name="package_size" value={line.package_size} onChange={update} min="0.01" step="0.01" placeholder="Ex. 150" required />
+                          </label>
+                          <label className="text-sm font-medium text-slate-700">
+                            Unité du contenu
+                            <select className={entryInputClass} name="package_unit" value={line.package_unit} onChange={update}>
+                              {allowedUnits.map((unit) => (
+                                <option key={unit} value={unit}>{unit === "unit" ? "unité(s)" : unit}</option>
+                              ))}
+                            </select>
+                          </label>
+                        </>
+                      ) : (
+                        <label className="text-sm font-medium text-slate-700">
+                          Unité de la quantité
+                          <select className={entryInputClass} name="quantity_unit" value={line.quantity_unit} onChange={update}>
+                            {units.map((unit) => (
+                              <option key={unit} value={unit}>{unit === "unit" ? "unité(s)" : unit}</option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      <label className="text-sm font-medium text-slate-700">
+                        Coût par {packaged ? "paquet ou flacon" : baseUnit && baseUnit !== "unit" && baseUnit !== "piece" ? baseUnit : "unité de stock"} (facultatif)
+                        <input className={entryInputClass} type="number" name="unit_cost" value={line.unit_cost} onChange={update} min="0" step="0.01" />
+                      </label>
+                      {entryForm.items.length > 1 && (
+                        <button type="button" onClick={() => removeEntryLine(line.id)} className="self-end justify-self-start rounded-xl px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50">
+                          Retirer le produit {index + 1}
+                        </button>
+                      )}
+                    </div>
+                  </fieldset>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <button type="button" onClick={addEntryLine} className="rounded-2xl border border-brand-600 px-5 py-3 text-sm font-semibold text-brand-700">
+                + Ajouter un produit
+              </button>
+              <button type="submit" className="rounded-2xl bg-brand-600 px-5 py-3 text-sm font-semibold text-white disabled:opacity-60">
+                {submitLoading ? "Enregistrement…" : "Enregistrer l’entrée"}
+              </button>
+            </div>
+          </fieldset>
         </form>
       );
     }
@@ -1333,7 +1374,7 @@ export default function StockPage() {
               className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
             >
               <option value="">Auto / stock unique</option>
-              <option value="bulk">Produit fini</option>
+              <option value="bulk">Vrac</option>
               <option value="package">Paquet</option>
             </select>
           </div>
@@ -1442,6 +1483,14 @@ export default function StockPage() {
     }
 
     if (activeTab === "adjustment") {
+      const adjustmentProduct = finishedProducts.find(
+        (product) => String(product.id) === adjustmentForm.product_id
+      );
+      const adjustmentUnit =
+        adjustmentForm.stock_form === "package"
+          ? "paquets"
+          : adjustmentProduct?.stock_unit || adjustmentProduct?.unit;
+
       return (
         <form
           onSubmit={handleAdjustmentSubmit}
@@ -1455,6 +1504,7 @@ export default function StockPage() {
               name="warehouse_id"
               value={adjustmentForm.warehouse_id}
               onChange={handleAdjustmentChange}
+              required
               className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
             >
               <option value="">Sélectionner</option>
@@ -1474,6 +1524,7 @@ export default function StockPage() {
               name="product_id"
               value={adjustmentForm.product_id}
               onChange={handleAdjustmentChange}
+              required
               className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
             >
               <option value="">Sélectionner</option>
@@ -1486,19 +1537,28 @@ export default function StockPage() {
           </div>
 
           <div>
-            <label className="mb-2 block text-sm font-medium text-slate-700">
-              Nouveau stock *
+            <label
+              htmlFor="adjustment-quantity"
+              className="mb-2 block text-sm font-medium text-slate-700"
+            >
+              Stock compté {adjustmentUnit ? `(${adjustmentUnit}) ` : ""}*
             </label>
             <input
+              id="adjustment-quantity"
               type="number"
               min="0"
               step="0.01"
               name="new_quantity"
               value={adjustmentForm.new_quantity}
               onChange={handleAdjustmentChange}
+              aria-describedby="adjustment-quantity-help"
+              required
               className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
               placeholder="Ex: 50"
             />
+            <p id="adjustment-quantity-help" className="mt-2 text-sm text-slate-600">
+              Cette quantité remplace le solde de la variante dans le dépôt sélectionné.
+            </p>
           </div>
 
           {renderStockFormFields(adjustmentForm, handleAdjustmentChange)}
@@ -1563,14 +1623,18 @@ export default function StockPage() {
     }
 
     if (activeTab === "packageTransform") {
+      const source = packageSourceProducts.find(
+        (product) => String(product.id) === packageTransformForm.source_product_id
+      );
+      const packageSourceUnit = source?.stock_unit || source?.unit;
       return (
         <form
           onSubmit={handlePackageTransformSubmit}
           className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3"
         >
           <div className="md:col-span-2 xl:col-span-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-            Utilise cette operation pour conditionner un stock de produit fini.
-            Le produit source ne peut pas etre un emballage, et le produit cible doit etre un produit fini vendable.
+            Le vrac nécessaire est calculé à partir du nombre et de la taille des paquets.
+            Indiquez la quantité réellement prélevée si le conditionnement entraîne une perte.
           </div>
 
           <div>
@@ -1594,7 +1658,7 @@ export default function StockPage() {
 
           <div>
             <label className="mb-2 block text-sm font-medium text-slate-700">
-              Produit fini source *
+              Produit en vrac *
             </label>
             <select
               name="source_product_id"
@@ -1603,7 +1667,7 @@ export default function StockPage() {
               className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
             >
               <option value="">Sélectionner</option>
-              {products.map((product) => (
+              {packageSourceProducts.map((product) => (
                 <option key={product.id} value={product.id}>
                   {getProductLabel(product)}
                 </option>
@@ -1622,7 +1686,7 @@ export default function StockPage() {
               className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
             >
               <option value="">Sélectionner</option>
-              {products.map((product) => (
+              {finishedProducts.map((product) => (
                 <option key={product.id} value={product.id}>
                   {getProductLabel(product)}
                 </option>
@@ -1632,17 +1696,17 @@ export default function StockPage() {
 
           <div>
             <label className="mb-2 block text-sm font-medium text-slate-700">
-              Quantite de produit fini consommee *
+              Vrac prélevé {packageSourceUnit ? `(${packageSourceUnit})` : ""}
             </label>
             <input
               type="number"
               min="0"
-              step="0.01"
+              step="0.000001"
               name="source_quantity"
               value={packageTransformForm.source_quantity}
               onChange={handlePackageTransformChange}
               className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
-              placeholder="Ex: 100"
+              placeholder="Calcul automatique"
             />
           </div>
 
@@ -1653,8 +1717,9 @@ export default function StockPage() {
             <input
               type="number"
               min="0"
-              step="0.01"
+              step="1"
               name="target_quantity"
+              required
               value={packageTransformForm.target_quantity}
               onChange={handlePackageTransformChange}
               className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
@@ -2119,7 +2184,7 @@ export default function StockPage() {
               className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
             >
               <option value="">Sélectionner</option>
-              {warehouses.map((warehouse) => (
+              {warehouses.filter((warehouse) => String(warehouse.id) !== sourceWarehouseId).map((warehouse) => (
                 <option key={warehouse.id} value={warehouse.id}>
                   {warehouse.name} - {warehouse.city}
                 </option>
@@ -2154,6 +2219,16 @@ export default function StockPage() {
           </div>
         </div>
 
+        {sourceWarehouseId && sourceRows.length === 0 && (
+          <p className="text-sm text-slate-600">
+            {transferSourceStock?.warehouseId !== sourceWarehouseId
+              ? "Chargement du dépôt source…"
+              : transferSourceStock.failed
+                ? "Impossible de charger le stock du dépôt source."
+                : "Aucun stock disponible dans ce dépôt."}
+          </p>
+        )}
+
         <div>
           <div className="mb-4 flex items-center justify-between">
             <div className="text-base font-semibold text-slate-900">
@@ -2176,19 +2251,19 @@ export default function StockPage() {
               >
                 <div>
                   <label className="mb-2 block text-sm font-medium text-slate-700">
-                    Produit *
+                    Produit et format *
                   </label>
                   <select
-                    value={item.product_id}
-                    onChange={(e) =>
-                      handleTransferItemChange(index, "product_id", e.target.value)
-                    }
+                    aria-label="Produit et format à transférer"
+                    value={item.variant_id || ""}
+                    onChange={(event) => handleTransferItemChange(index, "variant_id", event.target.value)}
+                    required
                     className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
                   >
                     <option value="">Sélectionner</option>
-                    {products.map((product) => (
-                      <option key={product.id} value={product.id}>
-                        {getProductLabel(product)}
+                    {sourceRows.map((row) => (
+                      <option key={row.id} value={row.id}>
+                        {row.product_name} · {getVariantLabel(row)} · {getStockDisplay(row)}
                       </option>
                     ))}
                   </select>
@@ -2196,12 +2271,13 @@ export default function StockPage() {
 
                 <div>
                   <label className="mb-2 block text-sm font-medium text-slate-700">
-                    Quantité *
+                    {item.stock_form === "package" ? "Nombre de paquets *" : "Quantité *"}
                   </label>
                   <input
                     type="number"
                     min="0"
-                    step="0.01"
+                    step={item.stock_form === "package" ? "1" : "0.000001"}
+                    required
                     value={item.quantity}
                     onChange={(e) =>
                       handleTransferItemChange(index, "quantity", e.target.value)
@@ -2209,22 +2285,6 @@ export default function StockPage() {
                     className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
                     placeholder="10"
                   />
-                </div>
-
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-slate-700">
-                    Forme *
-                  </label>
-                  <select
-                    value={item.stock_form}
-                    onChange={(e) =>
-                      handleTransferItemChange(index, "stock_form", e.target.value)
-                    }
-                    className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
-                  >
-                    <option value="bulk">Produit fini</option>
-                    <option value="package">Paquet</option>
-                  </select>
                 </div>
 
                 {item.stock_form === "bulk" ? (
@@ -2244,7 +2304,7 @@ export default function StockPage() {
                       className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
                     >
                       {allowedUnits
-                        .filter((unit) => unit !== "piece")
+                        .filter((unit) => compatibleUnits(item.quantity_unit).includes(unit))
                         .map((unit) => (
                           <option key={unit} value={unit}>
                             {unit}
@@ -2270,46 +2330,6 @@ export default function StockPage() {
                     placeholder="0"
                   />
                 </div>
-
-                {item.stock_form === "package" ? (
-                  <>
-                    <div>
-                      <label className="mb-2 block text-sm font-medium text-slate-700">
-                        Taille paquet *
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={item.package_size}
-                        onChange={(e) =>
-                          handleTransferItemChange(index, "package_size", e.target.value)
-                        }
-                        className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
-                        placeholder="Ex: 25"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="mb-2 block text-sm font-medium text-slate-700">
-                        Unité paquet *
-                      </label>
-                      <select
-                        value={item.package_unit}
-                        onChange={(e) =>
-                          handleTransferItemChange(index, "package_unit", e.target.value)
-                        }
-                        className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none focus:border-brand-500"
-                      >
-                        {allowedUnits.map((unit) => (
-                          <option key={unit} value={unit}>
-                            {unit}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </>
-                ) : null}
 
                 <div className="flex items-end">
                   <button

@@ -401,9 +401,9 @@ export default function ProductionPage() {
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
-              Chaque ligne indique la dose consommee pour une unite facturee du produit fini.
-              Si la recette contient trois ingredients, la facture deduit automatiquement les trois
-              quantites du depot apres conversion vers leur unite de stock.
+              Saisissez la dose de vrac pour un paquet vendu. Par exemple, liez « Moringa 150 g »
+              à « Moringa vrac » avec une dose de 150 g. La vente de 10 paquets déduira 1,5 kg
+              du dépôt de facturation. Pour un mélange, ajoutez une ligne par ingrédient.
             </div>
 
             <form
